@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "godoctor": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch.mjs",
+        "mcp",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ],
+      "env": {
+        "GODOCTOR_DATA_DIR": "${PLUGIN_DATA}",
+        "GODOCTOR_PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      },
+      "tools": {
+        "open_godoctor": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

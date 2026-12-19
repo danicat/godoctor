@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GoDoctor</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="app" class="gd-shell">
+    <!-- Zone 1: Top Header Bar -->
+    <header class="gd-zone1">
+      <div class="gd-brand">
+        <svg class="gd-logo" viewBox="0 0 128 128" width="22" height="22" fill="none" aria-hidden="true">
+          <defs>
+            <filter id="gd-sticker-halo-top" x="-15%" y="-15%" width="130%" height="130%">
+              <feMorphology in="SourceAlpha" operator="dilate" radius="4" result="expanded"/>
+              <feFlood flood-color="#FFFBF5" result="haloColor"/>
+              <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+              <feMerge>
+                <feMergeNode in="whiteRim"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <g filter="url(#gd-sticker-halo-top)">
+            <g transform="translate(8, 10) scale(0.94)">
+              <path d="M46 36 V26 C46 21 50 18 55 18 H73 C78 18 82 21 82 26 V36" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <rect x="20" y="36" width="88" height="70" rx="16" fill="#FFFBF5" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+              <path d="M22 52 H106" stroke="#4A355E" stroke-width="4" stroke-linecap="round"/>
+              <path d="M20 48 C20 41 26 36 34 36 H94 C102 36 108 41 108 48 V52 H20 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+              <rect x="56" y="45" width="16" height="12" rx="4" fill="#FDBA74" stroke="#4A355E" stroke-width="3.6" stroke-linejoin="round"/>
+              <path d="M58 66 H70 V75 H79 V87 H70 V96 H58 V87 H49 V75 H58 Z" fill="#86EFAC" stroke="#4A355E" stroke-width="4" stroke-linejoin="round"/>
+              <circle cx="92" cy="88" r="5" fill="#FEF08A" stroke="#4A355E" stroke-width="3.2"/>
+            </g>
+            <g transform="translate(9, 7) scale(0.9)">
+              <path d="M6 19 L3 3 L17 11 C21 10 27 10 31 11 L45 3 L42 19 C45 22 46 26 46 30 C46 39 37 45 24 45 C11 45 2 39 2 30 C2 26 3 22 6 19 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+              <path d="M9 16 L8 9 L15 13 Z" fill="#FDA4AF"/>
+              <path d="M39 16 L40 9 L33 13 Z" fill="#FDA4AF"/>
+              <path d="M12.5 29 L16.5 24 L20.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M27.5 29 L31.5 24 L35.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="24" cy="32.5" r="2.3" fill="#FDA4AF"/>
+              <line x1="-2" y1="27" x2="6" y2="28" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+              <line x1="-2" y1="33" x2="6" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+              <line x1="42" y1="28" x2="50" y2="27" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+              <line x1="42" y1="33" x2="50" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+            </g>
+          </g>
+        </svg>
+        <span id="workspace-pill" class="gd-target-pill">Connect Workspace</span>
+        <span id="worktree-cue" class="gd-worktree-cue hidden" tabindex="0" data-tip="" aria-label="Linked worktree">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="6" y1="3" x2="6" y2="15"/>
+            <circle cx="18" cy="6" r="3"/>
+            <circle cx="6" cy="18" r="3"/>
+            <path d="M18 9a9 9 0 0 1-9 9"/>
+          </svg>
+        </span>
+      </div>
+
+      <nav id="zone1-tabs" class="gd-tabs hidden" role="tablist" aria-label="GoDoctor views">
+        <button class="gd-tab" role="tab" data-tab="gateboard" aria-selected="true" type="button">Gateboard</button>
+        <button class="gd-tab" role="tab" data-tab="coverage" aria-selected="false" type="button">Coverage</button>
+        <button class="gd-tab" role="tab" data-tab="tests" aria-selected="false" type="button">Tests</button>
+      </nav>
+
+      <div class="gd-header-actions">
+        <button id="btn-settings" class="gd-icon-btn" data-tip="Settings" data-kbd="⌘," aria-label="Settings" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Zone 2: Contextual Strip (Manual Build & Test Controls + Filters) -->
+    <section id="zone2" class="gd-zone2 hidden" aria-label="Execution controls">
+      <div class="gd-exec-row">
+        <div class="gd-segmented" role="group" aria-label="Package scope">
+          <button id="scope-dirty" class="gd-seg-btn" data-scope="dirty" type="button">Dirty</button>
+          <button id="scope-all" class="gd-seg-btn" data-scope="all" type="button">./...</button>
+        </div>
+
+        <div class="gd-action-group">
+          <button id="btn-run-build" class="gd-btn gd-btn-primary" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>Build</span>
+          </button>
+          <button id="toggle-check-only" class="gd-chip-toggle" data-tip="Switch between Check and Auto-Fix" type="button">Check</button>
+        </div>
+
+        <div class="gd-action-group">
+          <select id="select-test-level" class="gd-select" aria-label="Test level">
+            <option value="fast">fast</option>
+            <option value="basic" selected>basic</option>
+            <option value="benchmark">benchmark</option>
+            <option value="complete">complete</option>
+          </select>
+          <button id="btn-run-test" class="gd-btn" type="button">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg>
+            <span>Test</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="zone2-filters" class="gd-filter-row"></div>
+      <div id="busy-banner" class="gd-busy hidden" role="status" aria-live="polite"></div>
+    </section>
+
+    <div id="error-banner" class="gd-error-banner hidden" role="alert">
+      <span id="error-text"></span>
+      <button id="btn-dismiss-error" class="gd-link-btn" type="button">Dismiss</button>
+    </div>
+
+    <!-- Zone 3: Primary Canvas + Inline Drawers -->
+    <main id="zone3" class="gd-zone3" tabindex="0">
+      <div id="job-slot" class="gd-job-slot hidden" aria-live="polite"></div>
+      <div id="zone3-content" class="gd-zone3-content"></div>
+    </main>
+
+    <!-- Zone 4: Bottom Agent Dock -->
+    <footer id="zone4" class="gd-zone4 hidden">
+      <div id="attached-banner" class="gd-attached-banner hidden">
+        <span id="attached-text">Attached to next message</span>
+        <button id="btn-clear-attached" class="gd-link-btn" type="button">Clear</button>
+      </div>
+      <div class="gd-dock-row">
+        <div id="staged-summary" class="gd-staged-summary">Select items above to stage for agent</div>
+        <div class="gd-dock-actions">
+          <button id="btn-attach" class="gd-btn" type="button" data-tip="Attach to next message" data-kbd="⇧⌘↵" data-tip-pos="top" disabled>Attach</button>
+          <button id="btn-send" class="gd-btn gd-btn-accent" type="button" data-tip="Send to chat" data-kbd="⌘↵" data-tip-pos="top" disabled>Send</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Settings Modal Dialog -->
+  <dialog id="settings-dialog" class="gd-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="gd-dialog-head">
+      <h2 id="settings-title">GoDoctor Settings</h2>
+      <button id="btn-close-settings" class="gd-icon-btn" aria-label="Close settings" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="settings-body" class="gd-dialog-body">Loading settings...</div>
+  </dialog>
+
+  <div id="gd-tooltip" class="gd-tooltip hidden" role="tooltip"></div>
+
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>

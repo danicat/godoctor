@@ -125,3 +125,13 @@ make test
 ## License
 
 Apache-2.0
+
+---
+
+<p align="center">
+  <a href="https://github.com/danicat/ghostwriter">← Ghostwriter</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://danicat.dev">=^.^= Cat-Verse Plugins</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/danicat/paint-studio">Paint Studio →</a>
+</p>

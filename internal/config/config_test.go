@@ -27,11 +27,14 @@ func TestNewDefaultConfig(t *testing.T) {
 	}
 
 	// Server defaults
-	if cfg.Server.HTTP.Listen != ":8080" || cfg.Server.ListenAddr != ":8080" {
-		t.Errorf("expected server listen :8080, got %q", cfg.Server.HTTP.Listen)
+	if cfg.Server.Name != "godoctor" {
+		t.Errorf("expected server name 'godoctor', got %q", cfg.Server.Name)
 	}
-	if cfg.Server.HTTP.WriteTimeout != 5*time.Minute {
-		t.Errorf("expected server write timeout 5m, got %v", cfg.Server.HTTP.WriteTimeout)
+	if cfg.Server.Transport != "stdio" {
+		t.Errorf("expected server transport 'stdio', got %q", cfg.Server.Transport)
+	}
+	if cfg.Server.Logging.Level != "info" {
+		t.Errorf("expected server logging level 'info', got %q", cfg.Server.Logging.Level)
 	}
 
 	// SafeShell defaults
@@ -104,11 +107,11 @@ func verifyLoadedCLIAndServer(t *testing.T, cfg *Config) {
 	if cfg.Server.Name != "custom-godoctor" {
 		t.Errorf("expected server name 'custom-godoctor', got %q", cfg.Server.Name)
 	}
-	if cfg.Server.HTTP.Listen != ":9090" || cfg.Server.ListenAddr != ":9090" {
-		t.Errorf("expected listen :9090, got %q", cfg.Server.HTTP.Listen)
+	if cfg.Server.Transport != "stdio" {
+		t.Errorf("expected server transport 'stdio', got %q", cfg.Server.Transport)
 	}
-	if cfg.Server.HTTP.WriteTimeout != 10*time.Minute {
-		t.Errorf("expected write timeout 10m, got %v", cfg.Server.HTTP.WriteTimeout)
+	if cfg.Server.Logging.Level != "debug" || cfg.Server.Logging.Format != "json" || !cfg.Server.Logging.TraceMCPPayloads {
+		t.Errorf("unexpected server logging settings: %+v", cfg.Server.Logging)
 	}
 }
 
@@ -203,16 +206,7 @@ cli:
 
 server:
   name: "custom-godoctor"
-  transport: "http"
-  http:
-    listen: ":9090"
-    read_timeout: "45s"
-    write_timeout: "10m"
-    idle_timeout: "180s"
-    shutdown_timeout: "15s"
-    allowed_origins:
-      - "http://localhost:3000"
-    allow_credentials: true
+  transport: "stdio"
   logging:
     level: "debug"
     format: "json"
@@ -784,30 +778,23 @@ func validationTestDocsCases() []validationTestCase {
 func validationServerCases() []validationTestCase {
 	return []validationTestCase{
 		{
-			name: "Negative server HTTP read timeout",
+			name: "Non-stdio server transport http",
 			mutate: func(c *Config) {
-				c.Server.HTTP.ReadTimeout = -5 * time.Second
+				c.Server.Transport = "http"
 			},
 			wantErr: true,
 		},
 		{
-			name: "Negative server HTTP write timeout",
+			name: "Non-stdio server transport sse",
 			mutate: func(c *Config) {
-				c.Server.HTTP.WriteTimeout = -5 * time.Second
+				c.Server.Transport = "sse"
 			},
 			wantErr: true,
 		},
 		{
-			name: "Negative server HTTP idle timeout",
+			name: "Non-stdio server transport streamable-http",
 			mutate: func(c *Config) {
-				c.Server.HTTP.IdleTimeout = -5 * time.Second
-			},
-			wantErr: true,
-		},
-		{
-			name: "Negative server HTTP shutdown timeout",
-			mutate: func(c *Config) {
-				c.Server.HTTP.ShutdownTimeout = -5 * time.Second
+				c.Server.Transport = "streamable-http"
 			},
 			wantErr: true,
 		},
@@ -1062,5 +1049,32 @@ func TestSeleneConfigHelpers(t *testing.T) {
 	cfg.Features.TestQueryCompat = false
 	if cfg.IsSeleneTestQueryCompat() {
 		t.Errorf("expected IsSeleneTestQueryCompat to be false when both are false")
+	}
+}
+
+func TestMinimalConfigTemplate_Valid(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, ".godoctor.yaml")
+	if err := os.WriteFile(cfgPath, []byte(MinimalConfigTemplate), 0o600); err != nil {
+		t.Fatalf("failed to write minimal template: %v", err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("MinimalConfigTemplate failed to load/validate: %v", err)
+	}
+	if cfg.Server.Transport != "stdio" {
+		t.Errorf("expected stdio transport, got %q", cfg.Server.Transport)
+	}
+}
+
+func TestLoad_RejectsNonStdioTransport(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, ".godoctor.yaml")
+	yamlContent := "version: \"1\"\nserver:\n  transport: \"http\"\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	if _, err := Load(cfgPath); err == nil {
+		t.Fatal("expected Load to reject non-stdio server.transport")
 	}
 }

@@ -23,6 +23,20 @@ jobs:
         with:
           go-version: '1.26'
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build UI bundle
+        run: cd ui && npm ci && npm run build
+
+      - name: Test plugin launcher
+        run: node --test bin/launch.test.mjs
+
+      - name: Run Go vet and tests
+        run: go vet ./... && go test ./...
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:

@@ -2,13 +2,16 @@
 *.log
 
 # Binaries
-bin/
+bin/godoctor
+bin/godoctor.exe
+bin/godoctor-*
 /godoctor
 .gemini/
 .claude/
 
 # Test artifacts
-testquery.db
+.godoctor/
+testquery.db*
 coverage.out
 
 # Local tools and CLI
@@ -18,3 +21,4 @@ scratch/
 
 # Build artifacts
 dist/
+ui/node_modules/

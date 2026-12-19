@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <filter id="gd-sticker-halo" x="-15%" y="-15%" width="130%" height="130%">
+      <feMorphology in="SourceAlpha" operator="dilate" radius="4" result="expanded"/>
+      <feFlood flood-color="#FFFBF5" result="haloColor"/>
+      <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+      <feMerge>
+        <feMergeNode in="whiteRim"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#gd-sticker-halo)">
+    <!-- Pastel Doctor Kit (shifted down-right for harmonic overlap with Cat-Verse top-left stamp) -->
+    <g transform="translate(8, 10) scale(0.94)">
+      <!-- Bag handle -->
+      <path d="M46 36 V26 C46 21 50 18 55 18 H73 C78 18 82 21 82 26 V36" fill="none" stroke="#4A355E" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Main medical bag body -->
+      <rect x="20" y="36" width="88" height="70" rx="16" fill="#FFFBF5" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+      <!-- Top flap accent -->
+      <path d="M22 52 H106" stroke="#4A355E" stroke-width="4" stroke-linecap="round"/>
+      <path d="M20 48 C20 41 26 36 34 36 H94 C102 36 108 41 108 48 V52 H20 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+      <!-- Apricot latch -->
+      <rect x="56" y="45" width="16" height="12" rx="4" fill="#FDBA74" stroke="#4A355E" stroke-width="3.6" stroke-linejoin="round"/>
+      <!-- Pistachio medical cross -->
+      <path d="M58 66 H70 V75 H79 V87 H70 V96 H58 V87 H49 V75 H58 Z" fill="#86EFAC" stroke="#4A355E" stroke-width="4" stroke-linejoin="round"/>
+      <!-- Sunny status dot -->
+      <circle cx="92" cy="88" r="5" fill="#FEF08A" stroke="#4A355E" stroke-width="3.2"/>
+    </g>
+    <!-- Cat-Verse =^.^= Cream Top-Left Family Stamp -->
+    <g transform="translate(9, 7) scale(0.9)">
+      <path d="M6 19 L3 3 L17 11 C21 10 27 10 31 11 L45 3 L42 19 C45 22 46 26 46 30 C46 39 37 45 24 45 C11 45 2 39 2 30 C2 26 3 22 6 19 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="4.4" stroke-linejoin="round"/>
+      <path d="M9 16 L8 9 L15 13 Z" fill="#FDA4AF"/>
+      <path d="M39 16 L40 9 L33 13 Z" fill="#FDA4AF"/>
+      <path d="M12.5 29 L16.5 24 L20.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M27.5 29 L31.5 24 L35.5 29" stroke="#4A355E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="24" cy="32.5" r="2.3" fill="#FDA4AF"/>
+      <line x1="-2" y1="27" x2="6" y2="28" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="-2" y1="33" x2="6" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="28" x2="50" y2="27" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+      <line x1="42" y1="33" x2="50" y2="33" stroke="#4A355E" stroke-width="2.9" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

@@ -348,14 +348,97 @@ func TestRun_MCP_Cancellation(_ *testing.T) {
 	_ = Run(ctx, "dev", []string{"mcp"}, nil, &stdout, &stderr)
 }
 
-func TestRun_MCP_InvalidTransport(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	err := Run(context.Background(), "dev", []string{"mcp", "--transport", "unknown"}, nil, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected error for invalid transport")
+func TestRun_MCP_RemovedFlagsRejected(t *testing.T) {
+	removedFlags := [][]string{
+		{"mcp", "--transport", "http"},
+		{"mcp", "-t", "stdio"},
+		{"mcp", "--listen", "127.0.0.1:8080"},
+		{"mcp", "-l", ":8080"},
+		{"mcp", "--data_dir", "/tmp/data"},
 	}
-	if !strings.Contains(err.Error(), "unsupported transport") {
-		t.Errorf("expected unsupported transport error, got: %v", err)
+	for _, args := range removedFlags {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := Run(context.Background(), "dev", args, nil, &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("expected error for removed flag args %v, got nil", args)
+			}
+			if !strings.Contains(err.Error(), "unknown") {
+				t.Errorf("expected unknown flag error for %v, got: %v", args, err)
+			}
+		})
+	}
+}
+
+func TestResolveDataDir(t *testing.T) {
+	tests := []struct {
+		name            string
+		flagValue       string
+		pluginData      string
+		godoctorDataDir string
+		want            string
+	}{
+		{
+			name:            "flag beats PLUGIN_DATA and GODOCTOR_DATA_DIR",
+			flagValue:       "/from/flag",
+			pluginData:      "/from/plugin",
+			godoctorDataDir: "/from/godoctor",
+			want:            "/from/flag",
+		},
+		{
+			name:            "PLUGIN_DATA beats GODOCTOR_DATA_DIR when flag is empty",
+			flagValue:       "",
+			pluginData:      "/from/plugin",
+			godoctorDataDir: "/from/godoctor",
+			want:            "/from/plugin",
+		},
+		{
+			name:            "GODOCTOR_DATA_DIR used when flag and PLUGIN_DATA are empty",
+			flagValue:       "   ",
+			pluginData:      "",
+			godoctorDataDir: "/from/godoctor",
+			want:            "/from/godoctor",
+		},
+		{
+			name:            "unexpanded ${PLUGIN_DATA} in flag falls through to PLUGIN_DATA",
+			flagValue:       "${PLUGIN_DATA}",
+			pluginData:      "/from/plugin",
+			godoctorDataDir: "/from/godoctor",
+			want:            "/from/plugin",
+		},
+		{
+			name:            "unexpanded ${PLUGIN_DATA} in flag and PLUGIN_DATA falls through to GODOCTOR_DATA_DIR",
+			flagValue:       "${PLUGIN_DATA}",
+			pluginData:      "${PLUGIN_DATA}",
+			godoctorDataDir: "/from/godoctor",
+			want:            "/from/godoctor",
+		},
+		{
+			name:            "partial placeholder syntax ignored everywhere",
+			flagValue:       "/prefix/${VAR}/suffix",
+			pluginData:      "dangling}brace",
+			godoctorDataDir: "${GODOCTOR_DATA_DIR}",
+			want:            "",
+		},
+		{
+			name:            "all empty returns empty",
+			flagValue:       "",
+			pluginData:      "",
+			godoctorDataDir: "",
+			want:            "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PLUGIN_DATA", tc.pluginData)
+			t.Setenv("GODOCTOR_DATA_DIR", tc.godoctorDataDir)
+
+			got := resolveDataDir(tc.flagValue)
+			if got != tc.want {
+				t.Errorf("resolveDataDir(%q) = %q, want %q", tc.flagValue, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -425,6 +508,9 @@ func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// 1. Test DefaultConfigFileTemplate loads and validates
+	if strings.Contains(DefaultConfigFileTemplate, "allowed_origins") || strings.Contains(DefaultConfigFileTemplate, "  http:") {
+		t.Errorf("DefaultConfigFileTemplate should not contain HTTP server settings")
+	}
 	defaultPath := filepath.Clean(filepath.Join(tmpDir, "default.yaml"))
 	if err := os.WriteFile(defaultPath, []byte(DefaultConfigFileTemplate), 0600); err != nil {
 		t.Fatal(err)
@@ -436,8 +522,14 @@ func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 	if cfgDefault.CLI.Timeout != 60*time.Second {
 		t.Errorf("expected cli timeout 60s, got %v", cfgDefault.CLI.Timeout)
 	}
+	if cfgDefault.Server.Transport != "stdio" {
+		t.Errorf("expected stdio transport in DefaultConfigFileTemplate, got %q", cfgDefault.Server.Transport)
+	}
 
-	// 2. Test MinimalConfigFileTemplate loads and validates
+	// 2. Test MinimalConfigFileTemplate references config.MinimalConfigTemplate and validates
+	if MinimalConfigFileTemplate != config.MinimalConfigTemplate {
+		t.Errorf("MinimalConfigFileTemplate must match config.MinimalConfigTemplate")
+	}
 	minimalPath := filepath.Clean(filepath.Join(tmpDir, "minimal.yaml"))
 	if err := os.WriteFile(minimalPath, []byte(MinimalConfigFileTemplate), 0600); err != nil {
 		t.Fatal(err)
@@ -448,5 +540,8 @@ func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 	}
 	if !cfgMinimal.Features.Autofix {
 		t.Errorf("expected minimal autofix feature to be true")
+	}
+	if cfgMinimal.Server.Transport != "stdio" {
+		t.Errorf("expected stdio transport in MinimalConfigFileTemplate, got %q", cfgMinimal.Server.Transport)
 	}
 }

@@ -33,13 +33,32 @@ const (
 	DefaultFormatMarkdown   = "markdown"
 	DefaultFormatTable      = "table"
 	DefaultFormatJSON       = "json"
-	DefaultListenAddr       = ":8080"
 	AutofixTidy             = "tidy"
 	ToolVet                 = "vet"
 	ToolMutation            = "mutation"
 	ToolStrict              = "strict"
 	ToolGolangCILintKey     = "golangci_lint"
 )
+
+// MinimalConfigTemplate is the canonical concise .godoctor.yaml configuration template.
+const MinimalConfigTemplate = `# ==============================================================================
+# GoDoctor Minimal Configuration (.godoctor.yaml)
+# ==============================================================================
+version: "1"
+
+cli:
+  timeout: "60s"
+  output_format: "text"
+
+server:
+  transport: "stdio"
+
+features:
+  autofix: true
+  deadcode_check: true
+  testquery_sync: true
+  version_check_hints: true
+`
 
 // Config represents the master configuration schema for GoDoctor.
 type Config struct {
@@ -71,30 +90,11 @@ type CLIConfig struct {
 	Quiet         bool          `mapstructure:"quiet,omitempty" yaml:"quiet,omitempty"`
 }
 
-// ServerConfig configures the MCP server and StreamableHTTP endpoints.
+// ServerConfig configures the stdio MCP server.
 type ServerConfig struct {
-	Name            string              `mapstructure:"name" yaml:"name" json:"name"`
-	Transport       string              `mapstructure:"transport" yaml:"transport" json:"transport"`
-	HTTP            ServerHTTPConfig    `mapstructure:"http" yaml:"http" json:"http"`
-	Logging         ServerLoggingConfig `mapstructure:"logging" yaml:"logging" json:"logging"`
-	ListenAddr      string              `mapstructure:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
-	ReadTimeout     time.Duration       `mapstructure:"read_timeout,omitempty" yaml:"read_timeout,omitempty"`
-	WriteTimeout    time.Duration       `mapstructure:"write_timeout,omitempty" yaml:"write_timeout,omitempty"`
-	IdleTimeout     time.Duration       `mapstructure:"idle_timeout,omitempty" yaml:"idle_timeout,omitempty"`
-	ShutdownTimeout time.Duration       `mapstructure:"shutdown_timeout,omitempty" yaml:"shutdown_timeout,omitempty"`
-	AllowedOrigins  []string            `mapstructure:"allowed_origins,omitempty" yaml:"allowed_origins,omitempty"`
-}
-
-// ServerHTTPConfig configures HTTP-specific server options.
-type ServerHTTPConfig struct {
-	Listen           string        `mapstructure:"listen" yaml:"listen" json:"listen"`
-	ListenAddr       string        `mapstructure:"listen_addr,omitempty" yaml:"listen_addr,omitempty"`
-	ReadTimeout      time.Duration `mapstructure:"read_timeout" yaml:"read_timeout" json:"read_timeout"`
-	WriteTimeout     time.Duration `mapstructure:"write_timeout" yaml:"write_timeout" json:"write_timeout"`
-	IdleTimeout      time.Duration `mapstructure:"idle_timeout" yaml:"idle_timeout" json:"idle_timeout"`
-	ShutdownTimeout  time.Duration `mapstructure:"shutdown_timeout" yaml:"shutdown_timeout"`
-	AllowedOrigins   []string      `mapstructure:"allowed_origins" yaml:"allowed_origins"`
-	AllowCredentials bool          `mapstructure:"allow_credentials" yaml:"allow_credentials"`
+	Name      string              `mapstructure:"name" yaml:"name" json:"name"`
+	Transport string              `mapstructure:"transport" yaml:"transport" json:"transport"`
+	Logging   ServerLoggingConfig `mapstructure:"logging" yaml:"logging" json:"logging"`
 }
 
 // ServerLoggingConfig configures logging options for the server.
@@ -362,37 +362,11 @@ func defaultServerConfig() ServerConfig {
 	return ServerConfig{
 		Name:      "godoctor",
 		Transport: "stdio",
-		HTTP: ServerHTTPConfig{
-			Listen:          DefaultListenAddr,
-			ListenAddr:      DefaultListenAddr,
-			ReadTimeout:     30 * time.Second,
-			WriteTimeout:    5 * time.Minute,
-			IdleTimeout:     120 * time.Second,
-			ShutdownTimeout: 10 * time.Second,
-			AllowedOrigins: []string{
-				"http://localhost",
-				"http://localhost:*",
-				"http://127.0.0.1",
-				"http://127.0.0.1:*",
-			},
-			AllowCredentials: true,
-		},
 		Logging: ServerLoggingConfig{
 			Level:            "info",
 			Format:           DefaultOutputText,
 			TraceMCPPayloads: false,
 			LogFile:          "",
-		},
-		ListenAddr:      DefaultListenAddr,
-		ReadTimeout:     30 * time.Second,
-		WriteTimeout:    5 * time.Minute,
-		IdleTimeout:     120 * time.Second,
-		ShutdownTimeout: 10 * time.Second,
-		AllowedOrigins: []string{
-			"http://localhost",
-			"http://localhost:*",
-			"http://127.0.0.1",
-			"http://127.0.0.1:*",
 		},
 	}
 }
@@ -690,37 +664,8 @@ func (c *Config) normalize() {
 	}
 
 	// Server
-	if c.Server.HTTP.Listen != "" {
-		c.Server.ListenAddr = c.Server.HTTP.Listen
-		c.Server.HTTP.ListenAddr = c.Server.HTTP.Listen
-	} else if c.Server.ListenAddr != "" {
-		c.Server.HTTP.Listen = c.Server.ListenAddr
-		c.Server.HTTP.ListenAddr = c.Server.ListenAddr
-	}
-	if c.Server.HTTP.ReadTimeout != 0 {
-		c.Server.ReadTimeout = c.Server.HTTP.ReadTimeout
-	} else if c.Server.ReadTimeout != 0 {
-		c.Server.HTTP.ReadTimeout = c.Server.ReadTimeout
-	}
-	if c.Server.HTTP.WriteTimeout != 0 {
-		c.Server.WriteTimeout = c.Server.HTTP.WriteTimeout
-	} else if c.Server.WriteTimeout != 0 {
-		c.Server.HTTP.WriteTimeout = c.Server.WriteTimeout
-	}
-	if c.Server.HTTP.IdleTimeout != 0 {
-		c.Server.IdleTimeout = c.Server.HTTP.IdleTimeout
-	} else if c.Server.IdleTimeout != 0 {
-		c.Server.HTTP.IdleTimeout = c.Server.IdleTimeout
-	}
-	if c.Server.HTTP.ShutdownTimeout != 0 {
-		c.Server.ShutdownTimeout = c.Server.HTTP.ShutdownTimeout
-	} else if c.Server.ShutdownTimeout != 0 {
-		c.Server.HTTP.ShutdownTimeout = c.Server.ShutdownTimeout
-	}
-	if len(c.Server.HTTP.AllowedOrigins) > 0 {
-		c.Server.AllowedOrigins = c.Server.HTTP.AllowedOrigins
-	} else if len(c.Server.AllowedOrigins) > 0 {
-		c.Server.HTTP.AllowedOrigins = c.Server.AllowedOrigins
+	if strings.TrimSpace(c.Server.Transport) == "" {
+		c.Server.Transport = "stdio"
 	}
 
 	// SafeShell
@@ -921,15 +866,9 @@ func validateServerAndShell(cli CLIConfig, build BuildConfig, server ServerConfi
 	if build.Timeout < 0 {
 		return errors.New("build timeout must be non-negative")
 	}
-	if server.ReadTimeout < 0 || server.WriteTimeout < 0 ||
-		server.IdleTimeout < 0 || server.ShutdownTimeout < 0 {
-		return errors.New("server timeouts must be non-negative")
-	}
-	if server.HTTP.ReadTimeout < 0 ||
-		server.HTTP.WriteTimeout < 0 ||
-		server.HTTP.IdleTimeout < 0 ||
-		server.HTTP.ShutdownTimeout < 0 {
-		return errors.New("server HTTP timeouts must be non-negative")
+	transport := strings.ToLower(strings.TrimSpace(server.Transport))
+	if transport != "" && transport != "stdio" {
+		return fmt.Errorf("unsupported server.transport %q (only \"stdio\" is supported)", server.Transport)
 	}
 	if shell.CommandTimeout < 0 || shell.DefaultTimeout < 0 {
 		return errors.New("safeshell command_timeout must be non-negative")

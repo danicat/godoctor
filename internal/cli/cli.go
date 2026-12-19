@@ -40,19 +40,7 @@ cli:
 # MCP Server Settings
 server:
   name: "godoctor"
-  transport: "stdio"              # "stdio" | "http"
-  http:
-    listen: ":8080"
-    read_timeout: "30s"
-    write_timeout: "5m"           # Extended to accommodate long-running builds/tests
-    idle_timeout: "120s"
-    shutdown_timeout: "10s"
-    allowed_origins:
-      - "http://localhost"
-      - "http://localhost:*"
-      - "http://127.0.0.1"
-      - "http://127.0.0.1:*"
-    allow_credentials: true
+  transport: "stdio"
   logging:
     level: "info"                 # "debug" | "info" | "warn" | "error"
     format: "text"                # "text" | "json"
@@ -247,24 +235,7 @@ features:
 `
 
 // MinimalConfigFileTemplate is a concise configuration template for minimal setups.
-const MinimalConfigFileTemplate = `# ==============================================================================
-# GoDoctor Minimal Configuration (.godoctor.yaml)
-# ==============================================================================
-version: "1"
-
-cli:
-  timeout: "60s"
-  output_format: "text"
-
-server:
-  transport: "stdio"
-
-features:
-  autofix: true
-  deadcode_check: true
-  testquery_sync: true
-  version_check_hints: true
-`
+const MinimalConfigFileTemplate = config.MinimalConfigTemplate
 
 // CLI tool name and command constants
 const (
@@ -463,42 +434,41 @@ func newCallCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 func newMCPCmd(version string, opts *GlobalOptions, stdout, stderr io.Writer) *cobra.Command {
 	_ = stdout
 	_ = stderr
-	var listenAddr string
-	var transport string
+	var dataDir string
 
 	cmd := &cobra.Command{
 		Use:   CommandMCP,
-		Short: "Run in Model Context Protocol (MCP) server mode",
+		Short: "Run in Model Context Protocol (MCP) server mode over stdio",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var configPath string
-			if opts != nil {
-				configPath = opts.ConfigPath
-			}
-			cfg, err := config.Load(configPath)
-			if err != nil {
-				cfg = config.NewDefaultConfig()
-			}
-			srv := server.New(version, server.WithServerConfig(cfg.Server))
-			transport = strings.ToLower(strings.TrimSpace(transport))
-			if transport == "http" || listenAddr != "" {
-				if listenAddr == "" {
-					listenAddr = cfg.Server.ListenAddr
-					if listenAddr == "" {
-						listenAddr = config.DefaultListenAddr
-					}
+			if opts != nil && opts.ConfigPath != "" {
+				if _, err := config.Load(opts.ConfigPath); err != nil {
+					return err
 				}
-				return srv.ServeHTTP(cmd.Context(), listenAddr)
 			}
-			if transport != "" && transport != "stdio" {
-				return fmt.Errorf("unsupported transport %q (must be 'stdio' or 'http')", transport)
-			}
+			resolvedDataDir := resolveDataDir(dataDir)
+			srv := server.New(version, server.WithDataDir(resolvedDataDir))
 			return srv.Run(cmd.Context())
 		},
 	}
 
-	cmd.Flags().StringVarP(&listenAddr, "listen", "l", "", "HTTP listen address (e.g. :8080)")
-	cmd.Flags().StringVarP(&transport, "transport", "t", "stdio", "MCP transport protocol (stdio | http)")
+	cmd.Flags().StringVar(&dataDir, "data-dir", "", "Persistent plugin data directory for UI preferences")
 	return cmd
+}
+
+func resolveDataDir(flagValue string) string {
+	candidates := []string{
+		flagValue,
+		os.Getenv("PLUGIN_DATA"),
+		os.Getenv("GODOCTOR_DATA_DIR"),
+	}
+	for _, raw := range candidates {
+		v := strings.TrimSpace(raw)
+		if v == "" || strings.Contains(v, "${") || strings.Contains(v, "}") {
+			continue
+		}
+		return v
+	}
+	return ""
 }
 
 func newInitCmd(stdout, stderr io.Writer) *cobra.Command {

@@ -248,10 +248,13 @@ func unpackSkills(targetDir string, force bool) ([]string, error) {
 	return installed, nil
 }
 
-// cleanupLegacyArtifacts removes obsolete plugins or agent definitions from target root.
+// cleanupLegacyArtifacts removes obsolete agent definitions from target root
+// while preserving Antigravity plugins that contain a plugin.json manifest.
 func cleanupLegacyArtifacts(targetRoot string) {
 	legacyPlugin := filepath.Join(targetRoot, "plugins", "godoctor")
-	_ = os.RemoveAll(legacyPlugin)
+	if _, err := os.Stat(filepath.Join(legacyPlugin, "plugin.json")); os.IsNotExist(err) {
+		_ = os.RemoveAll(legacyPlugin)
+	}
 
 	legacyAgent := filepath.Join(targetRoot, "agents", "godoctor.md")
 	_ = os.Remove(legacyAgent)
