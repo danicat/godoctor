@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/danicat/godoctor/internal/instructions"
-	"github.com/danicat/godoctor/internal/mcpapp"
 	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
 	"github.com/danicat/godoctor/internal/tools/selene"
 	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
@@ -20,33 +19,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Option defines a functional option for configuring a Server.
-type Option func(*Server)
-
-// WithDataDir sets the persistent plugin data directory for UI preferences.
-func WithDataDir(dir string) Option {
-	return func(s *Server) {
-		s.dataDir = dir
-	}
-}
-
 // Server encapsulates the stdio MCP server and its lifecycle configuration.
 type Server struct {
 	mcpServer    *mcp.Server
 	registerOnce sync.Once
-	closeMCPApp  func()
 	instructions string
-	dataDir      string
 }
 
 // New creates a new Server instance.
-func New(version string, opts ...Option) *Server {
+func New(version string) *Server {
 	srv := &Server{
 		instructions: instructions.Get(),
-	}
-
-	for _, opt := range opts {
-		opt(srv)
 	}
 
 	srv.mcpServer = mcp.NewServer(&mcp.Implementation{
@@ -64,11 +47,6 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.RegisterHandlers(); err != nil {
 		return fmt.Errorf("failed to register handlers: %w", err)
 	}
-	defer func() {
-		if s.closeMCPApp != nil {
-			s.closeMCPApp()
-		}
-	}()
 	return s.mcpServer.Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -81,7 +59,6 @@ func (s *Server) RegisterHandlers() error {
 		readdocs.Register(s.mcpServer)
 		testquery.Register(s.mcpServer)
 		selene.Register(s.mcpServer)
-		s.closeMCPApp = mcpapp.Register(s.mcpServer, s.dataDir)
 	})
 	return nil
 }

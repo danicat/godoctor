@@ -95,7 +95,7 @@ func TestValidateParams_RelativePathRejected(t *testing.T) {
 
 func TestValidateParams_EmptyQuery(t *testing.T) {
 	_, err := validateParams(nil, Params{
-		Dir:   "/absolute/path",
+		Dir:   t.TempDir(),
 		Query: "",
 	})
 	if err == nil {
@@ -107,15 +107,16 @@ func TestValidateParams_EmptyQuery(t *testing.T) {
 }
 
 func TestValidateParams_Valid(t *testing.T) {
+	ws := t.TempDir()
 	absDir, err := validateParams(nil, Params{
-		Dir:   "/absolute/path",
+		Dir:   ws,
 		Query: "SELECT 1",
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if absDir != "/absolute/path" {
-		t.Errorf("expected /absolute/path, got %s", absDir)
+	if absDir != ws {
+		t.Errorf("expected %s, got %s", ws, absDir)
 	}
 }
 

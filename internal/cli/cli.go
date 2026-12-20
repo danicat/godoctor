@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/danicat/godoctor/internal/config"
-	"github.com/danicat/godoctor/internal/mcpapp"
 	"github.com/danicat/godoctor/internal/server"
 	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
 	"github.com/danicat/godoctor/internal/tools/selene"
@@ -364,7 +363,7 @@ func NewRootCmd(version string, stdin io.Reader, stdout, stderr io.Writer) *cobr
 		&globalOpts.ConfigPath, "config", "c", "", "Path to .godoctor.yaml configuration file",
 	)
 	rootCmd.PersistentFlags().StringVar(
-		&globalOpts.DataDir, "data-dir", "", "Persistent plugin data directory for UI preferences",
+		&globalOpts.DataDir, "data-dir", "", "Persistent plugin data directory (passed by launcher)",
 	)
 	rootCmd.PersistentFlags().BoolVarP(&globalOpts.Verbose, "verbose", "V", false, "Verbose output")
 	rootCmd.PersistentFlags().BoolVarP(&globalOpts.Quiet, "quiet", "q", false, "Quiet output")
@@ -452,12 +451,7 @@ func newMCPCmd(version string, opts *GlobalOptions, stdout, stderr io.Writer) *c
 					return err
 				}
 			}
-			flagDataDir := ""
-			if opts != nil {
-				flagDataDir = opts.DataDir
-			}
-			resolvedDataDir := mcpapp.ResolveDataDir(flagDataDir)
-			srv := server.New(version, server.WithDataDir(resolvedDataDir))
+			srv := server.New(version)
 			return srv.Run(cmd.Context())
 		},
 	}

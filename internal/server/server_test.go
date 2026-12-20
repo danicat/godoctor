@@ -35,21 +35,11 @@ func TestServer_RegisterHandlers_Idempotent(t *testing.T) {
 	wg.Wait()
 }
 
-func TestServer_WithDataDir(t *testing.T) {
-	s := server.New("2.0.0", server.WithDataDir(t.TempDir()))
-	if s == nil {
-		t.Fatal("New with WithDataDir returned nil server")
-	}
-	if err := s.RegisterHandlers(); err != nil {
-		t.Fatalf("RegisterHandlers() unexpected error = %v", err)
-	}
-}
-
 func TestServer_Run_CanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	s := server.New("test", server.WithDataDir(t.TempDir()))
+	s := server.New("test")
 	// Run with an already-canceled context must exit promptly without blocking.
 	_ = s.Run(ctx)
 }

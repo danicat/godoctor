@@ -1,8 +1,8 @@
 {
   "name": "godoctor",
   "displayName": "GoDoctor",
-  "version": "0.35.1",
-  "description": "Go engineering MCP server and 4-zone triage side pane for builds, tests, coverage, benchmarks, and Selene mutation testing.",
+  "version": "0.35.2",
+  "description": "Go engineering MCP server for guarded edits, build pipelines, tests, coverage, benchmarks, Selene mutation testing, and TestQuery SQL analytics.",
   "repository": "https://github.com/danicat/godoctor",
   "logo": "assets/logo.svg"
 }

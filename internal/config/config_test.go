@@ -956,46 +956,55 @@ func TestIsFeatureEnabled(t *testing.T) {
 }
 
 func TestGetLinterConfigPath(t *testing.T) {
+	ws := t.TempDir()
+	wantDefault := filepath.Join(ws, ".golangci.yml")
+
 	cfg := NewDefaultConfig()
-	linterPath := cfg.GetLinterConfigPath("/tmp/workspace")
-	if linterPath != "/tmp/workspace/.golangci.yml" {
-		t.Errorf("expected '/tmp/workspace/.golangci.yml', got %q", linterPath)
+	linterPath := cfg.GetLinterConfigPath(ws)
+	if linterPath != wantDefault {
+		t.Errorf("expected %q, got %q", wantDefault, linterPath)
 	}
 
 	cfg.Tools.GolangCILint.Config = ""
-	if defaultPath := cfg.GetLinterConfigPath("/tmp/workspace"); defaultPath != "/tmp/workspace/.golangci.yml" {
-		t.Errorf("expected default .golangci.yml, got %q", defaultPath)
+	if defaultPath := cfg.GetLinterConfigPath(ws); defaultPath != wantDefault {
+		t.Errorf("expected default %q, got %q", wantDefault, defaultPath)
 	}
 
-	cfg.Tools.GolangCILint.Config = "/abs/path/.golangci.yml"
-	if absLinter := cfg.GetLinterConfigPath("/tmp/workspace"); absLinter != "/abs/path/.golangci.yml" {
-		t.Errorf("expected '/abs/path/.golangci.yml', got %q", absLinter)
+	absCfg := filepath.Join(t.TempDir(), "abs", ".golangci.yml")
+	cfg.Tools.GolangCILint.Config = absCfg
+	if absLinter := cfg.GetLinterConfigPath(ws); absLinter != absCfg {
+		t.Errorf("expected %q, got %q", absCfg, absLinter)
 	}
 }
 
 func TestGetTestQueryDBPath(t *testing.T) {
+	ws := t.TempDir()
+	wantDefault := filepath.Join(ws, ".godoctor", "testquery.db")
+	wantTool := filepath.Join(ws, "custom_tool.db")
+
 	cfg := NewDefaultConfig()
 	cfg.TestQuery.DatabasePath = ".godoctor/testquery.db"
-	dbPath := cfg.GetTestQueryDBPath("/tmp/workspace")
-	if dbPath != "/tmp/workspace/.godoctor/testquery.db" {
-		t.Errorf("expected '/tmp/workspace/.godoctor/testquery.db', got %q", dbPath)
+	dbPath := cfg.GetTestQueryDBPath(ws)
+	if dbPath != wantDefault {
+		t.Errorf("expected %q, got %q", wantDefault, dbPath)
 	}
 
 	cfg.TestQuery.DatabasePath = ""
 	cfg.Tools.TestQuery.DbPath = "custom_tool.db"
-	if toolDB := cfg.GetTestQueryDBPath("/tmp/workspace"); toolDB != "/tmp/workspace/custom_tool.db" {
-		t.Errorf("expected '/tmp/workspace/custom_tool.db', got %q", toolDB)
+	if toolDB := cfg.GetTestQueryDBPath(ws); toolDB != wantTool {
+		t.Errorf("expected %q, got %q", wantTool, toolDB)
 	}
 
 	cfg.TestQuery.DatabasePath = ""
 	cfg.Tools.TestQuery.DbPath = ""
-	if fallbackDB := cfg.GetTestQueryDBPath("/tmp/workspace"); fallbackDB != "/tmp/workspace/.godoctor/testquery.db" {
-		t.Errorf("expected '/tmp/workspace/.godoctor/testquery.db', got %q", fallbackDB)
+	if fallbackDB := cfg.GetTestQueryDBPath(ws); fallbackDB != wantDefault {
+		t.Errorf("expected %q, got %q", wantDefault, fallbackDB)
 	}
 
-	cfg.TestQuery.DatabasePath = "/var/data/custom.db"
-	if absDB := cfg.GetTestQueryDBPath("/tmp/workspace"); absDB != "/var/data/custom.db" {
-		t.Errorf("expected '/var/data/custom.db', got %q", absDB)
+	absCustomDB := filepath.Join(t.TempDir(), "var", "data", "custom.db")
+	cfg.TestQuery.DatabasePath = absCustomDB
+	if absDB := cfg.GetTestQueryDBPath(ws); absDB != absCustomDB {
+		t.Errorf("expected %q, got %q", absCustomDB, absDB)
 	}
 }
 
@@ -1033,15 +1042,18 @@ func TestSeleneConfigHelpers(t *testing.T) {
 	}
 
 	// DB path resolution
-	dbPath := cfg.GetSeleneDBPath("/tmp/workspace")
-	if dbPath != "/tmp/workspace/.godoctor/testquery.db" {
-		t.Errorf("expected '/tmp/workspace/.godoctor/testquery.db', got %q", dbPath)
+	ws := t.TempDir()
+	wantDefault := filepath.Join(ws, ".godoctor", "testquery.db")
+	dbPath := cfg.GetSeleneDBPath(ws)
+	if dbPath != wantDefault {
+		t.Errorf("expected %q, got %q", wantDefault, dbPath)
 	}
 
 	// Custom db_path in tools.selene
 	cfg.Tools.Selene.DbPath = "custom_selene.db"
-	if dbPath := cfg.GetSeleneDBPath("/tmp/workspace"); dbPath != "/tmp/workspace/custom_selene.db" {
-		t.Errorf("expected '/tmp/workspace/custom_selene.db', got %q", dbPath)
+	wantCustom := filepath.Join(ws, "custom_selene.db")
+	if dbPath := cfg.GetSeleneDBPath(ws); dbPath != wantCustom {
+		t.Errorf("expected %q, got %q", wantCustom, dbPath)
 	}
 
 	// Disable compat

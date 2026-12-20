@@ -3,6 +3,7 @@ package smarttest
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,7 +109,7 @@ func TestSmartTest_FastLevel(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:      "/path/to/workspace",
+		Dir:      t.TempDir(),
 		Packages: "./...",
 		Level:    "fast",
 		Run:      "TestSample",
@@ -156,7 +157,7 @@ func TestSmartTest_FastLevel_Failure(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "fast",
 	})
 
@@ -191,7 +192,7 @@ func TestSmartTest_BasicLevel_Success(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "basic",
 	})
 
@@ -232,7 +233,7 @@ func TestSmartTest_BasicLevel_Failure(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: "/path/to/workspace",
+		Dir: t.TempDir(),
 		// Default level should be basic
 	})
 
@@ -271,7 +272,7 @@ func TestSmartTest_BenchmarkLevel_Success_Table(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "benchmark",
 		Run:   "BenchmarkSample",
 	})
@@ -304,7 +305,7 @@ func TestSmartTest_BenchmarkLevel_Success_Fallback(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "benchmark",
 	})
 
@@ -336,7 +337,7 @@ func TestSmartTest_BenchmarkLevel_Failure(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "benchmark",
 	})
 
@@ -370,7 +371,7 @@ func TestSmartTest_CompleteLevel_Pass(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "complete",
 	})
 
@@ -410,7 +411,7 @@ func TestSmartTest_CompleteLevel_MutantsSurvive(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "complete",
 	})
 
@@ -442,7 +443,7 @@ func TestSmartTest_CompleteLevel_TestFailure_SkipsMutation(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir:   "/path/to/workspace",
+		Dir:   t.TempDir(),
 		Level: "complete",
 	})
 
@@ -552,6 +553,7 @@ FAIL	github.com/danicat/godoctor/pkg5	0.010s	coverage: 50.0% of statements`
 }
 
 func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
+	defaultDB := filepath.Join(".godoctor", "testquery.db")
 	tests := []struct {
 		name        string
 		cfg         *config.Config
@@ -563,7 +565,7 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 			lookPaths: map[string]string{
 				"testquery": "/usr/bin/testquery",
 			},
-			expectedCmd: "testquery build --pkg ./... --output .godoctor/testquery.db",
+			expectedCmd: "testquery build --pkg ./... --output " + defaultDB,
 		},
 		{
 			name: "tq in PATH",
@@ -571,7 +573,7 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 				"testquery": "",
 				"tq":        "/usr/bin/tq",
 			},
-			expectedCmd: "tq build --pkg ./... --output .godoctor/testquery.db",
+			expectedCmd: "tq build --pkg ./... --output " + defaultDB,
 		},
 		{
 			name: "missing binary skips gracefully without calling anything",

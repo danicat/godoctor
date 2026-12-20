@@ -19,10 +19,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/danicat/godoctor/internal/cli"
-	"github.com/danicat/mcp-app-kit/stdio"
 )
 
 const defaultVersion = "dev"
@@ -84,7 +85,7 @@ func main() {
 }
 
 func runMain() int {
-	ctx, stop := stdio.SignalContext(context.Background())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	err := run(ctx, os.Args[1:])

@@ -3,6 +3,7 @@ package selene
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,7 +13,6 @@ import (
 )
 
 const (
-	testAbsPath = "/absolute/path"
 	pkg1Pattern = "./pkg1/..."
 	pkg2Pattern = "./pkg2/..."
 )
@@ -102,6 +102,7 @@ func TestHandler_RelativePathRejected(t *testing.T) {
 }
 
 func TestHandler_ToolPathResolution(t *testing.T) {
+	defaultDB := filepath.Join(".godoctor", "testquery.db")
 	tests := []struct {
 		name        string
 		lookPaths   map[string]string
@@ -114,7 +115,7 @@ func TestHandler_ToolPathResolution(t *testing.T) {
 			lookPaths: map[string]string{
 				toolName: "/usr/bin/selene",
 			},
-			expectedCmd: fmt.Sprintf("selene -workers %d --db .godoctor/testquery.db ./...", runtime.GOMAXPROCS(0)),
+			expectedCmd: fmt.Sprintf("selene -workers %d --db %s ./...", runtime.GOMAXPROCS(0), defaultDB),
 		},
 		{
 			name: "selene not in PATH returns clear error",
@@ -140,7 +141,7 @@ func TestHandler_ToolPathResolution(t *testing.T) {
 			CommandRunner = mock
 
 			res, _, err := Handler(context.Background(), nil, Params{
-				Dir: testAbsPath,
+				Dir: t.TempDir(),
 			})
 			if err != nil {
 				t.Fatalf("unexpected handler error: %v", err)
@@ -177,7 +178,7 @@ func TestHandler_Success_EmptyOutput(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: testAbsPath,
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("unexpected handler error: %v", err)
@@ -203,7 +204,7 @@ func TestHandler_Success_WithOutput(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: testAbsPath,
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("unexpected handler error: %v", err)
@@ -235,7 +236,7 @@ func TestHandler_Failure_EmptyOutput(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: testAbsPath,
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("unexpected handler error: %v", err)
@@ -264,7 +265,7 @@ func TestHandler_Failure_SurvivingMutants(t *testing.T) {
 	CommandRunner = mock
 
 	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: testAbsPath,
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("unexpected handler error: %v", err)
@@ -282,6 +283,7 @@ func TestHandler_Failure_SurvivingMutants(t *testing.T) {
 }
 
 func TestHandler_PackagesParameter(t *testing.T) {
+	defaultDB := filepath.Join(".godoctor", "testquery.db")
 	tests := []struct {
 		name        string
 		packages    string
@@ -294,7 +296,7 @@ func TestHandler_PackagesParameter(t *testing.T) {
 			lookPaths: map[string]string{
 				toolName: "/usr/bin/selene",
 			},
-			expectedCmd: fmt.Sprintf("selene -workers %d --db .godoctor/testquery.db ./pkg1/... ./pkg2/...", runtime.GOMAXPROCS(0)),
+			expectedCmd: fmt.Sprintf("selene -workers %d --db %s ./pkg1/... ./pkg2/...", runtime.GOMAXPROCS(0), defaultDB),
 		},
 		{
 			name:     "single custom package with local binary",
@@ -302,7 +304,7 @@ func TestHandler_PackagesParameter(t *testing.T) {
 			lookPaths: map[string]string{
 				toolName: "/usr/bin/selene",
 			},
-			expectedCmd: fmt.Sprintf("selene -workers %d --db .godoctor/testquery.db ./pkg/calc", runtime.GOMAXPROCS(0)),
+			expectedCmd: fmt.Sprintf("selene -workers %d --db %s ./pkg/calc", runtime.GOMAXPROCS(0), defaultDB),
 		},
 	}
 
@@ -320,7 +322,7 @@ func TestHandler_PackagesParameter(t *testing.T) {
 			CommandRunner = mock
 
 			res, _, err := Handler(context.Background(), nil, Params{
-				Dir:      testAbsPath,
+				Dir:      t.TempDir(),
 				Packages: tc.packages,
 			})
 			if err != nil {
@@ -339,10 +341,10 @@ func TestHandler_PackagesParameter(t *testing.T) {
 func TestBuildArgs(t *testing.T) {
 	t.Run("default configuration uses GOMAXPROCS and testquery.db", func(t *testing.T) {
 		cfg := config.NewDefaultConfig()
-		args := BuildArgs("/workspace", []string{"./..."}, cfg)
+		args := BuildArgs(t.TempDir(), []string{"./..."}, cfg)
 		expected := []string{
 			"-workers", fmt.Sprintf("%d", runtime.GOMAXPROCS(0)),
-			"--db", ".godoctor/testquery.db",
+			"--db", filepath.Join(".godoctor", "testquery.db"),
 			"./...",
 		}
 		if len(args) != len(expected) {
@@ -359,10 +361,10 @@ func TestBuildArgs(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Tools.Selene.Workers = 4
 		cfg.Tools.Selene.DbPath = "custom/test.db"
-		args := BuildArgs("/workspace", []string{"./pkg"}, cfg)
+		args := BuildArgs(t.TempDir(), []string{"./pkg"}, cfg)
 		expected := []string{
 			"-workers", "4",
-			"--db", "custom/test.db",
+			"--db", filepath.Join("custom", "test.db"),
 			"./pkg",
 		}
 		if strings.Join(args, " ") != strings.Join(expected, " ") {

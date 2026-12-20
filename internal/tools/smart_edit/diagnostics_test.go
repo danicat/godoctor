@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -590,6 +591,9 @@ func TestWriteAndVerify_Success(t *testing.T) {
 }
 
 func TestWriteAndVerify_PermissionPreservation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable permission bits are not preserved on Windows")
+	}
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	goModPath := filepath.Join(tmpDir, "go.mod")

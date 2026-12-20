@@ -21,4 +21,3 @@ scratch/
 
 # Build artifacts
 dist/
-ui/node_modules/

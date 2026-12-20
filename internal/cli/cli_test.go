@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/danicat/godoctor/internal/config"
-	"github.com/danicat/godoctor/internal/mcpapp"
 	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
 	"github.com/danicat/godoctor/internal/versioncheck"
 )
@@ -392,63 +391,6 @@ func TestRun_RootAcceptsDataDirAndVersion(t *testing.T) {
 			t.Fatalf("expected version 1.2.3, got %q", got)
 		}
 	})
-}
-
-func TestResolveDataDir(t *testing.T) {
-	tests := []struct {
-		name       string
-		flagValue  string
-		pluginData string
-		want       string
-	}{
-		{
-			name:       "flag beats PLUGIN_DATA",
-			flagValue:  "/from/flag",
-			pluginData: "/from/plugin",
-			want:       "/from/flag",
-		},
-		{
-			name:       "PLUGIN_DATA used when flag is empty",
-			flagValue:  "   ",
-			pluginData: "/from/plugin",
-			want:       "/from/plugin",
-		},
-		{
-			name:       "unexpanded ${PLUGIN_DATA} in flag falls through to PLUGIN_DATA",
-			flagValue:  "${PLUGIN_DATA}",
-			pluginData: "/from/plugin",
-			want:       "/from/plugin",
-		},
-		{
-			name:       "unexpanded ${PLUGIN_DATA} everywhere returns empty",
-			flagValue:  "${PLUGIN_DATA}",
-			pluginData: "${PLUGIN_DATA}",
-			want:       "",
-		},
-		{
-			name:       "embedded placeholders ignored everywhere",
-			flagValue:  "/prefix/${VAR}/suffix",
-			pluginData: "${PLUGIN_DATA}/sub",
-			want:       "",
-		},
-		{
-			name:       "all empty returns empty",
-			flagValue:  "",
-			pluginData: "",
-			want:       "",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PLUGIN_DATA", tc.pluginData)
-
-			got := mcpapp.ResolveDataDir(tc.flagValue)
-			if got != tc.want {
-				t.Errorf("mcpapp.ResolveDataDir(%q) = %q, want %q", tc.flagValue, got, tc.want)
-			}
-		})
-	}
 }
 
 func TestEnsureUnixToolPath(t *testing.T) {

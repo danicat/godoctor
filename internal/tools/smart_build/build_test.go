@@ -796,7 +796,7 @@ func TestSyncTestQueryDB_LookPathTestQuery(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 call, got %d (calls=%+v, sb=%q)", len(calls), calls, sb.String())
 	}
-	expectedArgs := fmt.Sprintf("build --pkg ./... --output %s", cfg.TestQuery.DatabasePath)
+	expectedArgs := fmt.Sprintf("build --pkg ./... --output %s", filepath.FromSlash(cfg.TestQuery.DatabasePath))
 	if calls[0].Name != "testquery" || strings.Join(calls[0].Args, " ") != expectedArgs {
 		t.Errorf("unexpected command call: %v (want %s)", calls[0], expectedArgs)
 	}
@@ -824,7 +824,7 @@ func TestSyncTestQueryDB_LookPathTQ(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 call, got %d", len(calls))
 	}
-	expectedArgs := fmt.Sprintf("build --pkg ./pkg/... --output %s", cfg.TestQuery.DatabasePath)
+	expectedArgs := fmt.Sprintf("build --pkg ./pkg/... --output %s", filepath.FromSlash(cfg.TestQuery.DatabasePath))
 	if calls[0].Name != "tq" || strings.Join(calls[0].Args, " ") != expectedArgs {
 		t.Errorf("unexpected command call: %v (want %s)", calls[0], expectedArgs)
 	}
@@ -1124,7 +1124,7 @@ func TestRunTestsPhase_PassWithCoverage(t *testing.T) {
 	if !strings.Contains(out, "`github.com/danicat/godoctor/pkg`: 80.0%") {
 		t.Errorf("expected pkg coverage in output, got:\n%s", out)
 	}
-	if !strings.Contains(out, "*Indexed test run to `"+cfg.TestQuery.DatabasePath+"`*") {
+	if !strings.Contains(out, "*Indexed test run to `"+filepath.FromSlash(cfg.TestQuery.DatabasePath)+"`*") {
 		t.Errorf("expected testquery indexing notice, got:\n%s", out)
 	}
 

@@ -4,15 +4,8 @@
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/bin/launch.mjs",
-        "mcp",
-        "--data-dir",
-        "${PLUGIN_DATA}"
-      ],
-      "tools": {
-        "open_godoctor": {
-          "eager": true
-        }
-      }
+        "mcp"
+      ]
     }
   }
 }

@@ -11,8 +11,5 @@ jobs:
     with:
       go-version: '1.26'
       node-version: '22'
-      ui-dir: ui
-      ui-build-cmd: 'npm ci && npm run build && npm run smoke'
-      html-bundle-path: internal/mcpapp/dist/app.html
       check-launcher: true
       kit-ref: v0.1.1

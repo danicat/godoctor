@@ -16,7 +16,5 @@ jobs:
       node-version: '22'
       cmd-path: ./cmd/godoctor
       binary-name: godoctor
-      ui-dir: ui
-      ui-build-cmd: 'npm ci && npm run build && npm run smoke'
-      required-files: plugin.json,mcp_config.json,rules/AGENTS.md,skills/godoctor/SKILL.md,assets/logo.svg,bin/launch.mjs
+      required-files: plugin.json,mcp_config.json,skills/godoctor/SKILL.md,assets/logo.svg,bin/launch.mjs
       targets: darwin/arm64,darwin/amd64,linux/amd64,linux/arm64,windows/amd64,windows/arm64
