@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/danicat/godoctor/internal/config"
+	"github.com/danicat/godoctor/internal/mcpapp"
 	"github.com/danicat/godoctor/internal/server"
 	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
 	"github.com/danicat/godoctor/internal/tools/selene"
@@ -331,6 +333,7 @@ func FindTool(name string) *ToolDef {
 // GlobalOptions holds global CLI flags.
 type GlobalOptions struct {
 	ConfigPath string
+	DataDir    string
 	Verbose    bool
 	Quiet      bool
 }
@@ -351,6 +354,7 @@ func NewRootCmd(version string, stdin io.Reader, stdout, stderr io.Writer) *cobr
 	}
 
 	rootCmd.SetVersionTemplate("{{.Version}}\n")
+	rootCmd.InitDefaultVersionFlag()
 	rootCmd.SetIn(stdin)
 	rootCmd.SetOut(stdout)
 	rootCmd.SetErr(stderr)
@@ -358,6 +362,9 @@ func NewRootCmd(version string, stdin io.Reader, stdout, stderr io.Writer) *cobr
 	// Global Flags
 	rootCmd.PersistentFlags().StringVarP(
 		&globalOpts.ConfigPath, "config", "c", "", "Path to .godoctor.yaml configuration file",
+	)
+	rootCmd.PersistentFlags().StringVar(
+		&globalOpts.DataDir, "data-dir", "", "Persistent plugin data directory for UI preferences",
 	)
 	rootCmd.PersistentFlags().BoolVarP(&globalOpts.Verbose, "verbose", "V", false, "Verbose output")
 	rootCmd.PersistentFlags().BoolVarP(&globalOpts.Quiet, "quiet", "q", false, "Quiet output")
@@ -434,41 +441,70 @@ func newCallCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 func newMCPCmd(version string, opts *GlobalOptions, stdout, stderr io.Writer) *cobra.Command {
 	_ = stdout
 	_ = stderr
-	var dataDir string
 
 	cmd := &cobra.Command{
 		Use:   CommandMCP,
 		Short: "Run in Model Context Protocol (MCP) server mode over stdio",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			ensureUnixToolPath()
 			if opts != nil && opts.ConfigPath != "" {
 				if _, err := config.Load(opts.ConfigPath); err != nil {
 					return err
 				}
 			}
-			resolvedDataDir := resolveDataDir(dataDir)
+			flagDataDir := ""
+			if opts != nil {
+				flagDataDir = opts.DataDir
+			}
+			resolvedDataDir := mcpapp.ResolveDataDir(flagDataDir)
 			srv := server.New(version, server.WithDataDir(resolvedDataDir))
 			return srv.Run(cmd.Context())
 		},
 	}
 
-	cmd.Flags().StringVar(&dataDir, "data-dir", "", "Persistent plugin data directory for UI preferences")
 	return cmd
 }
 
-func resolveDataDir(flagValue string) string {
-	candidates := []string{
-		flagValue,
-		os.Getenv("PLUGIN_DATA"),
-		os.Getenv("GODOCTOR_DATA_DIR"),
+func ensureUnixToolPath() {
+	if runtime.GOOS == "windows" {
+		return
 	}
-	for _, raw := range candidates {
-		v := strings.TrimSpace(raw)
-		if v == "" || strings.Contains(v, "${") || strings.Contains(v, "}") {
+	parts := filepath.SplitList(os.Getenv("PATH"))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			seen[filepath.Clean(p)] = true
+		}
+	}
+
+	var candidates []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, "homebrew", "bin"),
+		)
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/bin",
+		"/usr/local/go/bin",
+		"/usr/local/bin",
+	)
+
+	changed := false
+	for _, dir := range candidates {
+		clean := filepath.Clean(dir)
+		if seen[clean] {
 			continue
 		}
-		return v
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			parts = append(parts, clean)
+			seen[clean] = true
+			changed = true
+		}
 	}
-	return ""
+	if changed {
+		_ = os.Setenv("PATH", strings.Join(parts, string(os.PathListSeparator)))
+	}
 }
 
 func newInitCmd(stdout, stderr io.Writer) *cobra.Command {

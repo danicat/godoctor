@@ -14,21 +14,52 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/danicat/mcp-app-kit/pathguard"
 	"golang.org/x/tools/cover"
 )
+
+func resolveCoverageFile(guard *pathguard.Guard, resolvedWS, covPath string) (string, error) {
+	if !filepath.IsAbs(covPath) {
+		return guard.ResolveRead(resolvedWS, covPath)
+	}
+	roots := []string{resolvedWS}
+	if tmpRoot, err := guard.ResolveRoot(os.TempDir()); err == nil {
+		roots = append(roots, tmpRoot)
+	}
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, covPath)
+		if err == nil && filepath.IsLocal(rel) {
+			return guard.ResolveRead(root, rel)
+		}
+	}
+	// Handle macOS /var -> /private/var symlink on temp paths cleanly without double checks.
+	if resolvedCov, err := filepath.EvalSymlinks(covPath); err == nil {
+		for _, root := range roots {
+			rel, relErr := filepath.Rel(root, resolvedCov)
+			if relErr == nil && filepath.IsLocal(rel) {
+				return guard.ResolveRead(root, rel)
+			}
+		}
+	}
+	return "", pathguard.ErrOutsideRoot
+}
 
 // ParseCoverageProfile parses a Go coverage.out file using golang.org/x/tools/cover
 // and attributes statement blocks to their enclosing Go functions.
 // Both covPath (confined to workspaceDir or os.TempDir()) and parsed Go source files
-// (confined strictly to workspaceDir) are validated via confinePath.
+// (confined strictly to workspaceDir) are validated via pathguard.
 func ParseCoverageProfile(workspaceDir, covPath string) ([]FnCoverage, error) {
-	safeCovPath, err := confinePath(workspaceDir, covPath, false)
+	guard, err := newPathGuard()
 	if err != nil {
-		// Gateboard and RunTests write ephemeral coverage profiles inside os.TempDir().
-		safeCovPath, err = confinePath(os.TempDir(), covPath, false)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
+	}
+	resolvedWS, err := guard.ResolveRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	safeCovPath, err := resolveCoverageFile(guard, resolvedWS, covPath)
+	if err != nil {
+		return nil, err
 	}
 
 	profiles, err := cover.ParseProfiles(safeCovPath)
@@ -36,7 +67,7 @@ func ParseCoverageProfile(workspaceDir, covPath string) ([]FnCoverage, error) {
 		return nil, err
 	}
 
-	modPath := readModulePath(workspaceDir)
+	modPath := readModulePath(guard, resolvedWS)
 	fset := token.NewFileSet()
 	var results []FnCoverage
 
@@ -45,7 +76,7 @@ func ParseCoverageProfile(workspaceDir, covPath string) ([]FnCoverage, error) {
 		if modPath != "" && strings.HasPrefix(relFile, modPath+"/") {
 			relFile = strings.TrimPrefix(relFile, modPath+"/")
 		}
-		absFile, err := confinePath(workspaceDir, filepath.FromSlash(relFile), false)
+		absFile, err := guard.ResolveRead(resolvedWS, filepath.FromSlash(relFile))
 		if err != nil {
 			continue
 		}
@@ -130,8 +161,8 @@ func formatReceiver(expr ast.Expr) string {
 	}
 }
 
-func readModulePath(workspaceDir string) string {
-	goModPath, err := confinePath(workspaceDir, "go.mod", false)
+func readModulePath(guard *pathguard.Guard, workspaceDir string) string {
+	goModPath, err := guard.ResolveRead(workspaceDir, "go.mod")
 	if err != nil {
 		return ""
 	}
@@ -156,8 +187,15 @@ func EnrichCoverageWithSelene(ctx context.Context, workspaceDir string, cov []Fn
 	if len(cov) == 0 {
 		return
 	}
-	dbPath, err := confinePath(workspaceDir, filepath.Join(".godoctor", "testquery.db"), false)
+	guard, err := newPathGuard()
 	if err != nil {
+		return
+	}
+	dbPath, err := guard.ResolveRead(workspaceDir, filepath.Join(".godoctor", "testquery.db"))
+	if err != nil {
+		return
+	}
+	if _, statErr := os.Stat(dbPath); statErr != nil {
 		return
 	}
 	if _, err := exec.LookPath("sqlite3"); err != nil {

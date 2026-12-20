@@ -1,8 +1,9 @@
-.PHONY: build ui test test-launcher validate-plugin install install-plugin clean
+.PHONY: build ui test test-ui test-launcher validate-plugin install install-plugin clean
 
 PLUGIN_DIR := $(HOME)/.gemini/config/plugins/godoctor
+UI_SOURCES := $(shell find ui/src -type f) ui/build.mjs ui/package.json
 
-internal/mcpapp/dist/app.html: ui/src/app.ts ui/src/index.html ui/src/styles.css ui/build.mjs
+internal/mcpapp/dist/app.html: $(UI_SOURCES)
 	@if [ ! -d ui/node_modules ]; then (cd ui && npm ci); fi
 	@cd ui && npm run build
 
@@ -15,6 +16,9 @@ build: internal/mcpapp/dist/app.html
 
 test: internal/mcpapp/dist/app.html
 	@go test ./...
+
+test-ui: internal/mcpapp/dist/app.html
+	@cd ui && npm run smoke
 
 test-launcher:
 	@node --test bin/launch.test.mjs

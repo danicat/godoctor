@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/danicat/mcp-app-kit/worktree"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,13 +19,12 @@ import (
 const AppResourceURI = "ui://godoctor/app.html"
 
 const (
-	uiExtensionKey  = "io.modelcontextprotocol/ui"
 	maxOpenItems    = 100
 	maxOpenCoverage = 100
 )
 
 //go:embed dist/app.html
-var embeddedAppHTML string
+var embeddedAppHTML []byte
 
 // OpenParams are optional parameters accepted by the open_godoctor entrypoint tool.
 type OpenParams struct {
@@ -45,7 +47,7 @@ type SnapshotPayload struct {
 	WorkspaceName  string           `json:"workspace_name"`
 	NeedsWorkspace bool             `json:"needs_workspace"`
 	HasGoMod       bool             `json:"has_go_mod"`
-	Worktree       WorktreeInfo     `json:"worktree"`
+	Worktree       worktree.Info    `json:"worktree"`
 	InitialTab     string           `json:"initial_tab,omitempty"`
 	DirtyPackages  []string         `json:"dirty_packages"`
 	State          *UIState         `json:"state"`
@@ -73,181 +75,141 @@ type JobParams struct {
 	JobID     string `json:"job_id,omitempty"`
 }
 
-func hasUICapability(caps *mcp.ClientCapabilities) bool {
-	if caps == nil {
-		return false
-	}
-	if caps.Extensions != nil {
-		if _, ok := caps.Extensions[uiExtensionKey]; ok {
-			return true
-		}
-	}
-	if caps.Experimental != nil {
-		if _, ok := caps.Experimental[uiExtensionKey]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func requireUICapability(req *mcp.CallToolRequest) error {
-	if req == nil || !hasUICapability(req.ClientCapabilities()) {
-		return fmt.Errorf("app-only tool requires client capability %q", uiExtensionKey)
-	}
-	return nil
-}
-
-func withUIWorkspace[T any](
-	req *mcp.CallToolRequest,
+func withWorkspace[T any](
 	rawWorkspace string,
 	fn func(ws string) (*mcp.CallToolResult, T, error),
 ) (*mcp.CallToolResult, T, error) {
 	var zero T
-	if err := requireUICapability(req); err != nil {
-		return errResult(err), zero, nil
-	}
 	ws, err := ResolveWorkspaceDir(rawWorkspace)
 	if err != nil {
-		return errResult(err), zero, nil
+		return mcpui.ErrorResult("%v", err), zero, nil
 	}
 	return fn(ws)
 }
 
 // Register wires the GoDoctor MCP App HTML resource, the open_godoctor aux_pane entrypoint,
 // and all visibility:["app"] backend RPC tools onto the given MCP server.
-func Register(s *mcp.Server, dataDir string) {
-	registerWithDeps(s, dataDir, newBindStore(), newJobManager())
+// Call the returned cleanup function on server shutdown to cancel running background jobs.
+func Register(s *mcp.Server, dataDir string) func() {
+	return registerWithDeps(s, dataDir, bind.NewStore[SnapshotPayload](bind.Options{}), newJobManager())
 }
 
-func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *jobManager) {
+func registerWithDeps(s *mcp.Server, dataDir string, store *bind.Store[SnapshotPayload], jobs *jobManager) func() {
 	// 1. Register ui:// HTML resource
-	s.AddResource(&mcp.Resource{
-		URI:         AppResourceURI,
-		Name:        "GoDoctor Side Pane",
-		Description: "Interactive Cat-Verse 4-zone Go engineering triage side pane",
-		MIMEType:    "text/html;profile=mcp-app",
-		Meta: mcp.Meta{
-			"ui": map[string]any{"prefersBorder": false},
-		},
-	}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		return &mcp.ReadResourceResult{
-			Contents: []*mcp.ResourceContents{{
-				URI:      AppResourceURI,
-				MIMEType: "text/html;profile=mcp-app",
-				Text:     embeddedAppHTML,
-			}},
-		}, nil
-	})
+	if err := mcpui.AddUIResource(
+		s,
+		AppResourceURI,
+		"GoDoctor Side Pane",
+		embeddedAppHTML,
+		mcpui.ResourceMetaOptions{PrefersBorder: mcpui.Bool(false)},
+	); err != nil {
+		panic(fmt.Errorf("register godoctor UI resource: %w", err))
+	}
 
 	// 2. Register open_godoctor aux_pane entrypoint (all args optional so {} opens unbound)
+	openMeta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+		ResourceURI: AppResourceURI,
+		Visibility:  []string{"model", "app"},
+		Entrypoints: []mcpui.Entrypoint{{
+			Type:                 "aux_pane",
+			Title:                "GoDoctor",
+			HideFloatingComposer: true,
+		}},
+	})
+	if err != nil {
+		panic(fmt.Errorf("build open_godoctor metadata: %w", err))
+	}
+
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "open_godoctor",
 		Title:       "GoDoctor",
 		Description: "Open the GoDoctor side pane for manual Gateboard checks, coverage triage, test & benchmark runs, and toolchain settings.",
-		Meta: mcp.Meta{
-			"ui": map[string]any{"resourceUri": AppResourceURI},
-			"com.google.antigravity/ui": map[string]any{
-				"hideFloatingComposer": true,
-				"entrypoints": []map[string]any{
-					{"type": "aux_pane", "title": "GoDoctor"},
-				},
-			},
-		},
+		Meta:        openMeta,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args OpenParams) (*mcp.CallToolResult, SnapshotPayload, error) {
 		rawWS := strings.TrimSpace(args.Workspace)
 		rawToken := strings.TrimSpace(args.BindToken)
 
 		if rawWS == "" {
 			if rawToken != "" {
-				return errResult(fmt.Errorf("workspace is required when bind_token is provided")), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("workspace is required when bind_token is provided"), SnapshotPayload{}, nil
 			}
 			unbound := SnapshotPayload{
 				WorkspaceDir:   "",
 				NeedsWorkspace: true,
+				Worktree:       worktree.Info{Kind: worktree.KindNone},
 				InitialTab:     args.Tab,
 				Preferences:    LoadPreferences(dataDir),
 				Toolchain:      CheckToolchain(ctx, "", "", false),
 			}
-			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{
-					Text: "Opened GoDoctor side pane unbound. Click Connect Workspace in the panel or call open_godoctor with an explicit workspace path to bind a Go repository.",
-				}},
-			}, unbound, nil
+			return mcpui.StructuredResult(
+				"Opened GoDoctor side pane unbound. Click Connect Workspace in the panel or call open_godoctor with an explicit workspace path to bind a Go repository.",
+				unbound,
+			)
 		}
 
 		if rawToken != "" {
-			if err := ValidateBindToken(rawToken); err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+			if err := bind.ValidateToken(rawToken); err != nil {
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 		}
 
 		ws, err := ResolveWorkspaceDir(rawWS)
 		if err != nil {
-			return errResult(err), SnapshotPayload{}, nil
+			return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 		}
 		snap, err := buildSnapshot(ctx, ws, dataDir, args.Tab, jobs)
 		if err != nil {
-			return errResult(err), SnapshotPayload{}, nil
+			return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 		}
 		if rawToken != "" {
 			if err := store.Fulfill(rawToken, snap); err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 		}
 
 		lean := leanSnapshot(snap)
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{
-				Text: fmt.Sprintf("Opened GoDoctor side pane for %s (%s, %d dirty Go packages). Trigger builds or tests manually from the top strip.", lean.WorkspaceName, lean.WorkspaceDir, len(lean.DirtyPackages)),
-			}},
-		}, lean, nil
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Opened GoDoctor side pane for %s (%s, %d dirty Go packages). Trigger builds or tests manually from the top strip.", lean.WorkspaceName, lean.WorkspaceDir, len(lean.DirtyPackages)),
+			lean,
+		)
 	})
-
-	appOnlyMeta := mcp.Meta{
-		"ui": map[string]any{"visibility": []string{"app"}},
-	}
 
 	// 3. App-only: godoctor_ui_snapshot (instant cached reload with explicit workspace)
 	type SnapshotParams struct {
 		Workspace string `json:"workspace"`
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_snapshot",
 		Title:       "GoDoctor Snapshot",
 		Description: "Load full cached GoDoctor UI state, dirty packages, worktree identity, and toolchain summary for an explicit workspace.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args SnapshotParams) (*mcp.CallToolResult, SnapshotPayload, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args SnapshotParams) (*mcp.CallToolResult, SnapshotPayload, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
 			snap, err := buildSnapshot(ctx, ws, dataDir, "", jobs)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
-			return okResult("snapshot loaded"), snap, nil
+			return mcpui.AppStructuredResult("snapshot loaded", snap)
 		})
 	})
 
 	// 3b. App-only: godoctor_ui_wait_bind (single-use bounded bind_token rendezvous wait)
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_wait_bind",
 		Title:       "Wait for Workspace Binding",
 		Description: "Wait briefly for an agent open_godoctor call carrying a matching single-use bind_token.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args WaitBindParams) (*mcp.CallToolResult, WaitBindPayload, error) {
-		if err := requireUICapability(req); err != nil {
-			return errResult(err), WaitBindPayload{}, nil
-		}
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args WaitBindParams) (*mcp.CallToolResult, WaitBindPayload, error) {
 		var maxWait time.Duration
 		if args.TimeoutMs > 0 {
 			maxWait = time.Duration(args.TimeoutMs) * time.Millisecond
 		}
 		snap, ok, err := store.Wait(ctx, args.BindToken, maxWait)
 		if err != nil {
-			return errResult(err), WaitBindPayload{}, nil
+			return mcpui.ErrorResult("%v", err), WaitBindPayload{}, nil
 		}
 		if !ok {
-			return okResult("not bound yet"), WaitBindPayload{Bound: false}, nil
+			return mcpui.AppStructuredResult("not bound yet", WaitBindPayload{Bound: false})
 		}
-		return okResult("workspace bound"), WaitBindPayload{Bound: true, Snapshot: &snap}, nil
+		return mcpui.AppStructuredResult("workspace bound", WaitBindPayload{Bound: true, Snapshot: &snap})
 	})
 
 	// 4. App-only: godoctor_ui_run_build (manual smart_build Gateboard trigger)
@@ -256,16 +218,15 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 		Scope     string `json:"scope,omitempty"`      // dirty | all
 		CheckOnly *bool  `json:"check_only,omitempty"` // default true
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_run_build",
 		Title:       "Run GoDoctor Gateboard",
 		Description: "Manually run the 7-stage GoDoctor Gateboard pipeline.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args RunBuildParams) (*mcp.CallToolResult, SnapshotPayload, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args RunBuildParams) (*mcp.CallToolResult, SnapshotPayload, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
 			st, err := LoadUIState(ws)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			checkOnly := true
 			if args.CheckOnly != nil {
@@ -275,17 +236,17 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 			if scope == "" {
 				scope = LoadPreferences(dataDir).DefaultScope
 			}
-			wt := DetectWorktree(ctx, ws)
+			wt, _ := worktree.Detect(ctx, ws)
 			repoRoot := ""
-			if wt.Kind == "linked" {
-				repoRoot = wt.RepoRoot
+			if wt.Kind == worktree.KindLinked {
+				repoRoot = primaryRepoRoot(wt)
 			}
 			run, cov, err := RunGateboard(ctx, ws, repoRoot, GateboardOptions{
 				Scope:     scope,
 				CheckOnly: checkOnly,
 			}, st.Dismissed)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			if _, err := mutateUIState(ws, func(cur *UIState) error {
 				cur.LastBuild = run
@@ -295,13 +256,13 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 				syncDismissedFlags(cur)
 				return nil
 			}); err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			snap, err := buildSnapshot(ctx, ws, dataDir, "", jobs)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
-			return okResult("gateboard run complete"), snap, nil
+			return mcpui.AppStructuredResult("gateboard run complete", snap)
 		})
 	})
 
@@ -312,16 +273,15 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 		Scope     string `json:"scope,omitempty"`   // dirty | all
 		Pattern   string `json:"pattern,omitempty"` // optional -run / -bench regex
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_run_test",
 		Title:       "Run GoDoctor Tests",
 		Description: "Manually run Go tests across fast, basic, benchmark, or complete levels.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args RunTestParams) (*mcp.CallToolResult, SnapshotPayload, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args RunTestParams) (*mcp.CallToolResult, SnapshotPayload, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
 			st, err := LoadUIState(ws)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			prefs := LoadPreferences(dataDir)
 			level := strings.ToLower(strings.TrimSpace(args.Level))
@@ -335,16 +295,16 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 			if scope == "" {
 				scope = prefs.DefaultScope
 			}
-			wt := DetectWorktree(ctx, ws)
+			wt, _ := worktree.Detect(ctx, ws)
 			repoRoot := ""
-			if wt.Kind == "linked" {
-				repoRoot = wt.RepoRoot
+			if wt.Kind == worktree.KindLinked {
+				repoRoot = primaryRepoRoot(wt)
 			}
 
 			if level == "complete" {
 				mu := workspaceRunLock(ws)
 				if !mu.TryLock() {
-					return errResult(fmt.Errorf("a build, test, or mutation run is already in progress for this workspace")), SnapshotPayload{}, nil
+					return mcpui.ErrorResult("a build, test, or mutation run is already in progress for this workspace"), SnapshotPayload{}, nil
 				}
 				cfg := loadWorkspaceConfig(ws, repoRoot)
 				resolvedScope, pkgs := ResolveScopePackages(ctx, ws, scope)
@@ -377,16 +337,16 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 				})
 				if startErr != nil {
 					mu.Unlock()
-					return errResult(startErr), SnapshotPayload{}, nil
+					return mcpui.ErrorResult("%v", startErr), SnapshotPayload{}, nil
 				}
 				snap, snapErr := buildSnapshot(ctx, ws, dataDir, "", jobs)
 				if snapErr != nil {
-					return errResult(snapErr), SnapshotPayload{}, nil
+					return mcpui.ErrorResult("%v", snapErr), SnapshotPayload{}, nil
 				}
 				if snap.ActiveJob == nil && job != nil {
 					snap.ActiveJob = job.JobSummary.cloneSummary()
 				}
-				return okResult("complete test job started"), snap, nil
+				return mcpui.AppStructuredResult("complete test job started", snap)
 			}
 
 			run, cov, err := RunTests(ctx, ws, repoRoot, TestOptions{
@@ -395,7 +355,7 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 				Pattern: args.Pattern,
 			}, st)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			if _, err := mutateUIState(ws, func(cur *UIState) error {
 				cur.LastTest = run
@@ -405,13 +365,13 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 				syncDismissedFlags(cur)
 				return nil
 			}); err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			snap, err := buildSnapshot(ctx, ws, dataDir, "", jobs)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
-			return okResult("test run complete"), snap, nil
+			return mcpui.AppStructuredResult("test run complete", snap)
 		})
 	})
 
@@ -421,13 +381,12 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 		Action      string `json:"action"` // dismiss | restore | pin_bench_baseline | clear_bench_baseline
 		Fingerprint string `json:"fingerprint,omitempty"`
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_triage_update",
 		Title:       "Update GoDoctor Triage State",
 		Description: "Persist dismissed findings or pin benchmark baselines in .godoctor/ui-state.json.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args TriageUpdateParams) (*mcp.CallToolResult, SnapshotPayload, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args TriageUpdateParams) (*mcp.CallToolResult, SnapshotPayload, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, SnapshotPayload, error) {
 			if _, err := mutateUIState(ws, func(st *UIState) error {
 				switch args.Action {
 				case "dismiss":
@@ -461,13 +420,13 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 				}
 				return nil
 			}); err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
 			snap, err := buildSnapshot(ctx, ws, dataDir, "", jobs)
 			if err != nil {
-				return errResult(err), SnapshotPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SnapshotPayload{}, nil
 			}
-			return okResult("triage updated"), snap, nil
+			return mcpui.AppStructuredResult("triage updated", snap)
 		})
 	})
 
@@ -477,22 +436,17 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 		Action      string       `json:"action,omitempty"` // get | init_config | save_prefs
 		Preferences *Preferences `json:"preferences,omitempty"`
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_settings",
 		Title:       "GoDoctor Settings",
 		Description: "Read toolchain health, initialize .godoctor.yaml, or save UI preferences.",
-		Meta:        appOnlyMeta,
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args SettingsParams) (*mcp.CallToolResult, SettingsPayload, error) {
-		if err := requireUICapability(req); err != nil {
-			return errResult(err), SettingsPayload{}, nil
-		}
-
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args SettingsParams) (*mcp.CallToolResult, SettingsPayload, error) {
 		ws := ""
 		if strings.TrimSpace(args.Workspace) != "" {
 			var err error
 			ws, err = ResolveWorkspaceDir(args.Workspace)
 			if err != nil {
-				return errResult(err), SettingsPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SettingsPayload{}, nil
 			}
 		}
 
@@ -502,56 +456,56 @@ func registerWithDeps(s *mcp.Server, dataDir string, store *bindStore, jobs *job
 			// Read-only settings fetch; works both bound and unbound.
 		case "init_config":
 			if ws == "" {
-				return errResult(fmt.Errorf("workspace is required for init_config")), SettingsPayload{}, nil
+				return mcpui.ErrorResult("workspace is required for init_config"), SettingsPayload{}, nil
 			}
 			if _, err := InitWorkspaceConfig(ws); err != nil {
-				return errResult(err), SettingsPayload{}, nil
+				return mcpui.ErrorResult("%v", err), SettingsPayload{}, nil
 			}
 		case "save_prefs":
 			probeToolchain = false
 			if args.Preferences != nil {
 				if err := SavePreferences(dataDir, *args.Preferences); err != nil {
-					return errResult(err), SettingsPayload{}, nil
+					return mcpui.ErrorResult("%v", err), SettingsPayload{}, nil
 				}
 			}
 		default:
-			return errResult(fmt.Errorf("unknown settings action %q", args.Action)), SettingsPayload{}, nil
+			return mcpui.ErrorResult("unknown settings action %q", args.Action), SettingsPayload{}, nil
 		}
 		payload := GetSettingsPayload(ctx, ws, dataDir, true, probeToolchain)
-		return okResult("settings loaded"), payload, nil
+		return mcpui.AppStructuredResult("settings loaded", payload)
 	})
 
 	// 8. App-only: godoctor_ui_job_status (poll background job progress & completion snapshot)
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_job_status",
 		Title:       "GoDoctor Background Job Status",
 		Description: "Poll the status, logs, and completion snapshot of an active or recent GoDoctor background job.",
-		Meta:        appOnlyMeta,
-	}, func(_ context.Context, req *mcp.CallToolRequest, args JobParams) (*mcp.CallToolResult, JobStatus, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, JobStatus, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, args JobParams) (*mcp.CallToolResult, JobStatus, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, JobStatus, error) {
 			st, err := jobs.Get(ws, strings.TrimSpace(args.JobID))
 			if err != nil {
-				return errResult(err), JobStatus{}, nil
+				return mcpui.ErrorResult("%v", err), JobStatus{}, nil
 			}
-			return okResult("job status loaded"), *st, nil
+			return mcpui.AppStructuredResult("job status loaded", *st)
 		})
 	})
 
 	// 9. App-only: godoctor_ui_job_cancel (cancel active background job)
-	mcp.AddTool(s, &mcp.Tool{
+	mcpui.AddAppTool(s, &mcp.Tool{
 		Name:        "godoctor_ui_job_cancel",
 		Title:       "Cancel GoDoctor Background Job",
 		Description: "Cancel an active GoDoctor background job for the workspace.",
-		Meta:        appOnlyMeta,
-	}, func(_ context.Context, req *mcp.CallToolRequest, args JobParams) (*mcp.CallToolResult, JobStatus, error) {
-		return withUIWorkspace(req, args.Workspace, func(ws string) (*mcp.CallToolResult, JobStatus, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, args JobParams) (*mcp.CallToolResult, JobStatus, error) {
+		return withWorkspace(args.Workspace, func(ws string) (*mcp.CallToolResult, JobStatus, error) {
 			st, err := jobs.Cancel(ws, strings.TrimSpace(args.JobID))
 			if err != nil {
-				return errResult(err), JobStatus{}, nil
+				return mcpui.ErrorResult("%v", err), JobStatus{}, nil
 			}
-			return okResult("job cancelled"), *st, nil
+			return mcpui.AppStructuredResult("job cancelled", *st)
 		})
 	})
+
+	return jobs.Close
 }
 
 func buildSnapshot(ctx context.Context, workspaceDir, dataDir, initialTab string, jobs *jobManager) (SnapshotPayload, error) {
@@ -568,10 +522,10 @@ func buildSnapshot(ctx context.Context, workspaceDir, dataDir, initialTab string
 		st = &UIState{Version: 1, BenchBaseline: map[string]BenchResult{}, Dismissed: map[string]bool{}}
 	}
 
-	wt := DetectWorktree(ctx, workspaceDir)
+	wt, _ := worktree.Detect(ctx, workspaceDir)
 	repoRoot := ""
-	if wt.Kind == "linked" {
-		repoRoot = wt.RepoRoot
+	if wt.Kind == worktree.KindLinked {
+		repoRoot = primaryRepoRoot(wt)
 	}
 
 	totalItems := 0
@@ -652,18 +606,5 @@ func syncDismissedFlags(st *UIState) {
 		for i := range st.LastTest.Mutants {
 			st.LastTest.Mutants[i].Dismissed = st.Dismissed[st.LastTest.Mutants[i].Fingerprint]
 		}
-	}
-}
-
-func okResult(msg string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
-	}
-}
-
-func errResult(err error) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
 	}
 }

@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
-)
 
-const (
-	maxFinishedJobs = 16
-	maxJobLogLines  = 500
+	"github.com/danicat/mcp-app-kit/jobs"
 )
 
 // JobSummary holds the non-recursive status fields of a background job for embedding
@@ -34,8 +31,7 @@ func (j *JobSummary) cloneSummary() *JobSummary {
 		return nil
 	}
 	cp := *j
-	cp.Logs = make([]string, len(j.Logs))
-	copy(cp.Logs, j.Logs)
+	cp.Logs = append([]string(nil), j.Logs...)
 	return &cp
 }
 
@@ -46,177 +42,239 @@ type JobStatus struct {
 	Snapshot *SnapshotPayload `json:"snapshot,omitempty"`
 }
 
-func (j *JobStatus) clone() *JobStatus {
-	if j == nil {
-		return nil
-	}
-	cp := *j
-	cp.Logs = make([]string, len(j.Logs))
-	copy(cp.Logs, j.Logs)
-	if j.Snapshot != nil {
-		snapCopy := *j.Snapshot
-		cp.Snapshot = &snapCopy
-	}
-	return &cp
+type jobMeta struct {
+	workspace  string
+	level      string
+	scope      string
+	cancelling bool
 }
 
-type managedJob struct {
-	status *JobStatus
-	cancel context.CancelFunc
-}
-
-// jobManager tracks at most one active background job per workspace and a bounded ring of
-// recent finished jobs (max 16).
+// jobManager wraps github.com/danicat/mcp-app-kit/jobs.Manager to enforce at most
+// one active job per workspace and map kit snapshots to GoDoctor's JobStatus schema.
 type jobManager struct {
-	mu       sync.Mutex
-	seq      uint64
-	active   map[string]*managedJob
-	finished []*JobStatus
+	mgr        *jobs.Manager
+	mu         sync.Mutex
+	activeByWS map[string]string
+	metaByID   map[string]*jobMeta
 }
 
 func newJobManager() *jobManager {
 	return &jobManager{
-		active: make(map[string]*managedJob),
+		mgr:        jobs.NewManager(jobs.Options{}),
+		activeByWS: make(map[string]string),
+		metaByID:   make(map[string]*jobMeta),
 	}
 }
 
-// Start launches fn in a background goroutine with an independent cancellable context so it
-// survives past short MCP tool-call deadlines. Only one active job per workspace is permitted.
+// Close cancels all running background jobs on server shutdown.
+func (jm *jobManager) Close() {
+	jm.mgr.Close()
+}
+
+// Start launches fn in a background goroutine with an independent cancellable context
+// so multi-minute Selene runs outlive MCP tool calls. At most one active job per workspace is allowed.
 func (jm *jobManager) Start(
 	workspace, kind, level, scope string,
 	fn func(ctx context.Context, logf func(string)) (*SnapshotPayload, error),
 ) (*JobStatus, error) {
 	jm.mu.Lock()
-	if existing, ok := jm.active[workspace]; ok && existing.status.Status == "running" {
-		jm.mu.Unlock()
-		return nil, fmt.Errorf("a background job (%s) is already running for workspace %q", existing.status.ID, workspace)
-	}
-
-	jm.seq++
-	now := time.Now().UTC()
-	id := fmt.Sprintf("job-%d-%d", now.UnixNano(), jm.seq)
-	ctx, cancel := context.WithCancel(context.Background())
-
-	st := &JobStatus{
-		JobSummary: JobSummary{
-			ID:        id,
-			Workspace: workspace,
-			Kind:      kind,
-			Level:     level,
-			Scope:     scope,
-			Status:    "running",
-			Progress:  "Starting...",
-			Logs:      []string{},
-			StartedAt: now,
-			UpdatedAt: now,
-		},
-	}
-	mj := &managedJob{status: st, cancel: cancel}
-	jm.active[workspace] = mj
-	initial := st.clone()
-	jm.mu.Unlock()
-
-	logf := func(msg string) {
-		if msg == "" {
-			return
-		}
-		jm.mu.Lock()
-		defer jm.mu.Unlock()
-		if st.Status == "running" {
-			st.Progress = msg
-		}
-		if len(st.Logs) >= maxJobLogLines {
-			st.Logs = append(st.Logs[1:], msg)
-		} else {
-			st.Logs = append(st.Logs, msg)
-		}
-		st.UpdatedAt = time.Now().UTC()
-	}
-
-	go func() {
-		defer cancel()
-		snap, err := fn(ctx, logf)
-
-		jm.mu.Lock()
-		defer jm.mu.Unlock()
-
-		wasCancelled := st.Status == "cancelled" || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
-		switch {
-		case wasCancelled:
-			st.Status = "cancelled"
-			st.Progress = "Cancelled"
-		case err != nil:
-			st.Status = "failed"
-			st.Error = err.Error()
-			st.Progress = "Failed"
-		default:
-			st.Status = "done"
-			st.Progress = "Complete"
-			st.Snapshot = snap
-		}
-		st.UpdatedAt = time.Now().UTC()
-
-		if cur, ok := jm.active[workspace]; ok && cur == mj {
-			delete(jm.active, workspace)
-		}
-		jm.finished = append(jm.finished, st.clone())
-		if len(jm.finished) > maxFinishedJobs {
-			jm.finished = jm.finished[len(jm.finished)-maxFinishedJobs:]
-		}
-	}()
-
-	return initial, nil
-}
-
-// Get returns the current status of jobID for workspace (checking active jobs first, then recent history).
-func (jm *jobManager) Get(workspace, jobID string) (*JobStatus, error) {
-	jm.mu.Lock()
 	defer jm.mu.Unlock()
 
-	if mj, ok := jm.active[workspace]; ok {
-		if jobID == "" || mj.status.ID == jobID {
-			return mj.status.clone(), nil
+	if activeID, ok := jm.activeByWS[workspace]; ok {
+		if snap, found := jm.mgr.Status(activeID); found && snap.State == jobs.StateRunning {
+			return nil, fmt.Errorf("a background job (%s) is already running for workspace %q", activeID, workspace)
+		}
+		delete(jm.activeByWS, workspace)
+	}
+	for id := range jm.metaByID {
+		if _, found := jm.mgr.Status(id); !found {
+			delete(jm.metaByID, id)
 		}
 	}
-	for i := len(jm.finished) - 1; i >= 0; i-- {
-		st := jm.finished[i]
-		if st.Workspace == workspace && (jobID == "" || st.ID == jobID) {
-			return st.clone(), nil
+
+	meta := &jobMeta{workspace: workspace, level: level, scope: scope}
+	snap, err := jm.mgr.Start(context.Background(), kind, func(ctx context.Context, rep *jobs.Reporter) (any, error) {
+		rep.SetStage("Starting...")
+		res, runErr := fn(ctx, func(msg string) {
+			if msg != "" {
+				rep.SetStage(msg)
+				rep.Log(msg)
+			}
+		})
+		switch {
+		case errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+			rep.SetStage("Cancelled")
+			if runErr == nil {
+				return nil, ctx.Err()
+			}
+			return nil, runErr
+		case runErr != nil:
+			rep.SetStage("Failed")
+			return nil, runErr
+		default:
+			rep.SetStage("Complete")
+			return res, nil
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+
+	jm.activeByWS[workspace] = snap.ID
+	jm.metaByID[snap.ID] = meta
+	return snapshotToJobStatus(snap, *meta), nil
+}
+
+// Get returns the current status of jobID for workspace (active job first, then recent history).
+func (jm *jobManager) Get(workspace, jobID string) (*JobStatus, error) {
+	targetID, meta, ok := jm.resolveJob(workspace, jobID)
+	if !ok {
+		return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+	}
+	snap, found := jm.mgr.Status(targetID)
+	if !found {
+		return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+	}
+	return snapshotToJobStatus(snap, meta), nil
 }
 
 // ActiveForWorkspace returns the currently running job summary for workspace, or nil if none is active.
 func (jm *jobManager) ActiveForWorkspace(workspace string) *JobSummary {
 	jm.mu.Lock()
-	defer jm.mu.Unlock()
-
-	if mj, ok := jm.active[workspace]; ok && mj.status.Status == "running" {
-		return mj.status.JobSummary.cloneSummary()
+	id := jm.activeByWS[workspace]
+	var meta jobMeta
+	if m := jm.metaByID[id]; m != nil {
+		meta = *m
 	}
-	return nil
+	jm.mu.Unlock()
+
+	if id == "" {
+		return nil
+	}
+	snap, found := jm.mgr.Status(id)
+	if !found || snap.State != jobs.StateRunning {
+		jm.mu.Lock()
+		if jm.activeByWS[workspace] == id {
+			delete(jm.activeByWS, workspace)
+		}
+		jm.mu.Unlock()
+		return nil
+	}
+	return snapshotToJobStatus(snap, meta).JobSummary.cloneSummary()
 }
 
-// Cancel cancels an active background job for workspace and returns its updated status.
+// Cancel requests cancellation of an active background job and returns its real current status.
+// While the worker is still unwinding (holding workspaceRunLock), Status stays "running" with
+// Progress "Cancelling..." until the goroutine exits and jobs.Manager marks it StateCancelled.
 func (jm *jobManager) Cancel(workspace, jobID string) (*JobStatus, error) {
+	targetID, meta, ok := jm.resolveJob(workspace, jobID)
+	if !ok {
+		return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+	}
+
+	jm.mu.Lock()
+	if m := jm.metaByID[targetID]; m != nil {
+		m.cancelling = true
+		meta = *m
+	}
+	jm.mu.Unlock()
+
+	snap, err := jm.mgr.Cancel(targetID)
+	if err != nil {
+		return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+	}
+	return snapshotToJobStatus(snap, meta), nil
+}
+
+func (jm *jobManager) resolveJob(workspace, jobID string) (string, jobMeta, bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 
-	if mj, ok := jm.active[workspace]; ok && (jobID == "" || mj.status.ID == jobID) {
-		if mj.status.Status == "running" {
-			mj.status.Status = "cancelled"
-			mj.status.Progress = "Cancelling..."
-			mj.status.UpdatedAt = time.Now().UTC()
+	if jobID != "" {
+		m := jm.metaByID[jobID]
+		if m == nil || m.workspace != workspace {
+			return "", jobMeta{}, false
 		}
-		mj.cancel()
-		return mj.status.clone(), nil
+		return jobID, *m, true
 	}
-	for i := len(jm.finished) - 1; i >= 0; i-- {
-		st := jm.finished[i]
-		if st.Workspace == workspace && (jobID == "" || st.ID == jobID) {
-			return st.clone(), nil
+	if activeID := jm.activeByWS[workspace]; activeID != "" {
+		if snap, found := jm.mgr.Status(activeID); found && snap.State == jobs.StateRunning {
+			return activeID, *jm.metaByID[activeID], true
 		}
 	}
-	return nil, fmt.Errorf("job %q not found for workspace %q", jobID, workspace)
+	for _, s := range jm.mgr.List() {
+		if m := jm.metaByID[s.ID]; m != nil && m.workspace == workspace {
+			return s.ID, *m, true
+		}
+	}
+	return "", jobMeta{}, false
+}
+
+func snapshotToJobStatus(snap jobs.Snapshot, meta jobMeta) *JobStatus {
+	status := mapJobState(snap.State)
+	progress := snap.Stage
+	if snap.State == jobs.StateRunning && meta.cancelling {
+		progress = "Cancelling..."
+	}
+	if progress == "" {
+		switch status {
+		case "running":
+			progress = "Starting..."
+		case "done":
+			progress = "Complete"
+		case "failed":
+			progress = "Failed"
+		case "cancelled":
+			progress = "Cancelled"
+		}
+	}
+
+	logs := make([]string, len(snap.Logs))
+	for i, entry := range snap.Logs {
+		logs[i] = fmt.Sprintf("[%s] %s", entry.Timestamp.UTC().Format("15:04:05"), entry.Message)
+	}
+
+	startedAt := snap.StartedAt.UTC()
+	updatedAt := startedAt
+	if snap.FinishedAt != nil {
+		updatedAt = snap.FinishedAt.UTC()
+	} else if len(snap.Logs) > 0 {
+		updatedAt = snap.Logs[len(snap.Logs)-1].Timestamp.UTC()
+	}
+
+	st := &JobStatus{
+		JobSummary: JobSummary{
+			ID:        snap.ID,
+			Workspace: meta.workspace,
+			Kind:      snap.Kind,
+			Level:     meta.level,
+			Scope:     meta.scope,
+			Status:    status,
+			Progress:  progress,
+			Logs:      logs,
+			StartedAt: startedAt,
+			UpdatedAt: updatedAt,
+			Error:     snap.Error,
+		},
+	}
+	if res, ok := snap.Result.(*SnapshotPayload); ok && res != nil {
+		cp := *res
+		st.Snapshot = &cp
+	}
+	return st
+}
+
+func mapJobState(state jobs.State) string {
+	switch state {
+	case jobs.StateRunning:
+		return "running"
+	case jobs.StateSucceeded:
+		return "done"
+	case jobs.StateFailed:
+		return "failed"
+	case jobs.StateCancelled:
+		return "cancelled"
+	default:
+		return string(state)
+	}
 }

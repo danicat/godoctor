@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # install.sh - GoDoctor Installer
-# 1. Downloads prebuilt release binary (via GoReleaser) or explicitly compiles via 'go install' (--build)
+# 1. Downloads prebuilt release binary (verified via checksums.txt) or compiles via 'go install' (--build)
 # 2. Automatically executes 'godoctor install' to configure MCP server and Agent Skills
 
 set -euo pipefail
@@ -94,12 +94,12 @@ fi
 mkdir -p "${INSTALL_BIN_DIR}"
 BIN_PATH="${INSTALL_BIN_DIR}/godoctor"
 
-# 1. Download prebuilt release binary (GoReleaser)
+# 1. Download prebuilt release binary and verify SHA-256 against checksums.txt
 if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   ARCH="$(uname -m)"
   case "${ARCH}" in
-    x86_64|amd64) ARCH="x64" ;;
+    x86_64|amd64) ARCH="amd64" ;;
     arm64|aarch64) ARCH="arm64" ;;
     *) ARCH="" ;;
   esac
@@ -110,43 +110,78 @@ if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
     exit 1
   fi
 
-  echo -e "📦 ${BLUE}[Binary] Fetching prebuilt binary for ${OS}.${ARCH}...${NC}"
-
   if [ "${VERSION}" = "latest" ]; then
-    RELEASE_URL="https://github.com/${REPO}/releases/latest/download/${OS}.${ARCH}.godoctor.tar.gz"
+    LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" || {
+      echo -e "${RED}❌ Error: Failed to resolve latest release version for ${REPO}.${NC}" >&2
+      echo -e "   To build from source instead, re-run with: ${BOLD}--build${NC}" >&2
+      exit 1
+    }
+    TAG="${LATEST_URL##*/}"
+    CLEAN_VER="${TAG#v}"
+    if [ -z "${CLEAN_VER}" ] || [ "${TAG}" = "releases" ] || [ "${TAG}" = "latest" ]; then
+      echo -e "${RED}❌ Error: Could not determine latest release tag from ${LATEST_URL}.${NC}" >&2
+      exit 1
+    fi
   else
     CLEAN_VER="${VERSION#v}"
-    RELEASE_URL="https://github.com/${REPO}/releases/download/v${CLEAN_VER}/${OS}.${ARCH}.godoctor.tar.gz"
   fi
+
+  ASSET_NAME="godoctor-v${CLEAN_VER}-${OS}-${ARCH}"
+  BASE_URL="https://github.com/${REPO}/releases/download/v${CLEAN_VER}"
+  RELEASE_URL="${BASE_URL}/${ASSET_NAME}"
+  CHECKSUMS_URL="${BASE_URL}/checksums.txt"
+
+  echo -e "📦 ${BLUE}[Binary] Fetching ${ASSET_NAME} (v${CLEAN_VER})...${NC}"
 
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "${TMP_DIR}"' EXIT
-  TAR_FILE="${TMP_DIR}/godoctor.tar.gz"
+  BIN_TMP="${TMP_DIR}/${ASSET_NAME}"
+  CHECKSUMS_TMP="${TMP_DIR}/checksums.txt"
 
-  if ! curl -fsSL "${RELEASE_URL}" -o "${TAR_FILE}" 2>/dev/null; then
-    echo -e "${RED}❌ Error: Failed to download prebuilt release for ${OS}.${ARCH}.${NC}" >&2
+  if ! curl -fsSL "${RELEASE_URL}" -o "${BIN_TMP}" 2>/dev/null; then
+    echo -e "${RED}❌ Error: Failed to download prebuilt release binary ${ASSET_NAME}.${NC}" >&2
     echo -e "   URL: ${RELEASE_URL}" >&2
     echo "" >&2
     echo -e "   To build from source instead, re-run with: ${BOLD}--build${NC}" >&2
     exit 1
   fi
 
-  if ! tar -xzf "${TAR_FILE}" -C "${TMP_DIR}" 2>/dev/null; then
-    echo -e "${RED}❌ Error: Failed to extract release archive.${NC}" >&2
+  if ! curl -fsSL "${CHECKSUMS_URL}" -o "${CHECKSUMS_TMP}" 2>/dev/null; then
+    echo -e "${RED}❌ Error: Failed to download checksums.txt for SHA-256 verification.${NC}" >&2
+    echo -e "   URL: ${CHECKSUMS_URL}" >&2
     exit 1
   fi
 
-  if [ -f "${TMP_DIR}/bin/godoctor" ]; then
-    mv "${TMP_DIR}/bin/godoctor" "${BIN_PATH}"
-  elif [ -f "${TMP_DIR}/godoctor" ]; then
-    mv "${TMP_DIR}/godoctor" "${BIN_PATH}"
+  EXPECTED_SHA="$(awk -v target="${ASSET_NAME}" '{
+    f = $2
+    sub(/^\*/, "", f)
+    if (f == target) { print $1; exit }
+  }' "${CHECKSUMS_TMP}")"
+
+  if [ -z "${EXPECTED_SHA}" ]; then
+    echo -e "${RED}❌ Error: No checksum entry found for ${ASSET_NAME} in checksums.txt.${NC}" >&2
+    exit 1
+  fi
+
+  if command -v sha256sum &> /dev/null; then
+    ACTUAL_SHA="$(sha256sum "${BIN_TMP}" | awk '{print $1}')"
+  elif command -v shasum &> /dev/null; then
+    ACTUAL_SHA="$(shasum -a 256 "${BIN_TMP}" | awk '{print $1}')"
   else
-    echo -e "${RED}❌ Error: Binary not found in extracted archive.${NC}" >&2
+    echo -e "${RED}❌ Error: Neither 'sha256sum' nor 'shasum' is available to verify binary integrity.${NC}" >&2
     exit 1
   fi
 
-  chmod +x "${BIN_PATH}"
-  echo -e "  ${GREEN}✓ Downloaded and installed to ${BIN_PATH}${NC}"
+  if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+    echo -e "${RED}❌ Error: SHA-256 checksum mismatch for ${ASSET_NAME}!${NC}" >&2
+    echo -e "   Expected: ${EXPECTED_SHA}" >&2
+    echo -e "   Actual:   ${ACTUAL_SHA}" >&2
+    exit 1
+  fi
+
+  chmod +x "${BIN_TMP}"
+  mv "${BIN_TMP}" "${BIN_PATH}"
+  echo -e "  ${GREEN}✓ Verified SHA-256 and installed to ${BIN_PATH}${NC}"
   rm -rf "${TMP_DIR}"
 
 else

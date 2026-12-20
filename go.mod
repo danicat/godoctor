@@ -3,7 +3,8 @@ module github.com/danicat/godoctor
 go 1.26.0
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.7.0
+	github.com/danicat/mcp-app-kit v0.1.1
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.9.1
 	github.com/spf13/viper v1.21.0
 	golang.org/x/tools v0.48.0

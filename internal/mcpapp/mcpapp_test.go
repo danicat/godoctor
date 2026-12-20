@@ -14,6 +14,10 @@ import (
 	"time"
 
 	"github.com/danicat/godoctor/internal/config"
+	"github.com/danicat/mcp-app-kit/bind"
+	"github.com/danicat/mcp-app-kit/jobs"
+	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/danicat/mcp-app-kit/worktree"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -39,7 +43,7 @@ func connectTestClient(t *testing.T, srv *mcp.Server, caps *mcp.ClientCapabiliti
 
 func uiClientCaps() *mcp.ClientCapabilities {
 	caps := &mcp.ClientCapabilities{}
-	caps.AddExtension(uiExtensionKey, map[string]any{})
+	caps.AddExtension(mcpui.UIExtensionID, map[string]any{})
 	return caps
 }
 
@@ -102,8 +106,19 @@ func TestRegisterWireCompliance(t *testing.T) {
 			if !ok {
 				t.Fatalf("open_godoctor missing com.google.antigravity/ui meta: %+v", tool.Meta)
 			}
-			if hide, ok := agMeta["hideFloatingComposer"].(bool); !ok || !hide {
-				t.Fatalf("open_godoctor missing hideFloatingComposer=true: %+v", agMeta)
+			eps, ok := agMeta["entrypoints"].([]any)
+			if !ok || len(eps) != 1 {
+				t.Fatalf("open_godoctor missing entrypoints: %+v", agMeta)
+			}
+			ep0, ok := eps[0].(map[string]any)
+			if !ok {
+				t.Fatalf("open_godoctor entrypoint[0] invalid: %+v", eps[0])
+			}
+			if ep0["type"] != "aux_pane" || ep0["title"] != "GoDoctor" {
+				t.Fatalf("open_godoctor unexpected entrypoint: %+v", ep0)
+			}
+			if hide, ok := ep0["hideFloatingComposer"].(bool); !ok || !hide {
+				t.Fatalf("open_godoctor entrypoint missing hideFloatingComposer=true: %+v", ep0)
 			}
 		}
 		if uiMeta, ok := tool.Meta["ui"].(map[string]any); ok {
@@ -272,7 +287,7 @@ func TestAppOnlyToolsRejectNonUIClient(t *testing.T) {
 		args map[string]any
 	}{
 		{"godoctor_ui_snapshot", map[string]any{"workspace": ws}},
-		{"godoctor_ui_wait_bind", map[string]any{"bind_token": "valid_token_123456"}},
+		{"godoctor_ui_wait_bind", map[string]any{"bind_token": "valid_token_123456789012"}},
 		{"godoctor_ui_run_build", map[string]any{"workspace": ws}},
 		{"godoctor_ui_run_test", map[string]any{"workspace": ws}},
 		{"godoctor_ui_triage_update", map[string]any{"workspace": ws, "action": "clear_bench_baseline"}},
@@ -296,7 +311,7 @@ func TestAppOnlyToolsRejectNonUIClient(t *testing.T) {
 
 	// Verify Experimental["io.modelcontextprotocol/ui"] is also accepted.
 	expCaps := &mcp.ClientCapabilities{
-		Experimental: map[string]any{uiExtensionKey: map[string]any{}},
+		Experimental: map[string]any{mcpui.UIExtensionID: map[string]any{}},
 	}
 	csExp := connectTestClient(t, srv, expCaps)
 	res, err := csExp.CallTool(ctx, &mcp.CallToolParams{
@@ -311,30 +326,29 @@ func TestAppOnlyToolsRejectNonUIClient(t *testing.T) {
 func TestBindTokenRendezvous(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Token validation
+	// 1. Token validation (kit MinTokenLen == 24, MaxTokenLen == 64)
 	invalidTokens := []string{
 		"",
-		"short15chars___",
-		strings.Repeat("a", 129),
-		"valid_length_with_space ",
-		"valid_length_with/slash1",
-		"valid_length_with.dot123",
+		strings.Repeat("a", bind.MinTokenLen-1),
+		strings.Repeat("a", bind.MaxTokenLen+1),
+		"valid_length_with space 1234",
+		"valid_length_with/slash_1234",
+		"valid_length_with.dot___1234",
 	}
 	for _, tok := range invalidTokens {
-		if err := ValidateBindToken(tok); err == nil {
+		if err := bind.ValidateToken(tok); err == nil {
 			t.Fatalf("expected invalid token %q to be rejected", tok)
 		}
 	}
-	validTok := "AbCdEf0123456789_-"
-	if err := ValidateBindToken(validTok); err != nil {
+	validTok := "AbCdEf0123456789_-abcdef"
+	if err := bind.ValidateToken(validTok); err != nil {
 		t.Fatalf("expected valid token %q to pass: %v", validTok, err)
 	}
 
 	// 2. Pre-fulfilled order + single-use deletion
-	store := newBindStore()
-	store.minWait = 50 * time.Millisecond
-	store.maxWait = 200 * time.Millisecond
-	store.defaultWait = 100 * time.Millisecond
+	store := bind.NewStore[SnapshotPayload](bind.Options{
+		MaxWait: 200 * time.Millisecond,
+	})
 
 	want := SnapshotPayload{WorkspaceDir: "/tmp/demo", WorkspaceName: "demo"}
 	if err := store.Fulfill(validTok, want); err != nil {
@@ -351,7 +365,7 @@ func TestBindTokenRendezvous(t *testing.T) {
 	}
 
 	// 3. Waiter-first order (wakes immediately on Fulfill)
-	tok2 := "WaiterFirstToken_0001"
+	tok2 := "WaiterFirstToken_00000001"
 	type waitRes struct {
 		snap SnapshotPayload
 		ok   bool
@@ -376,47 +390,41 @@ func TestBindTokenRendezvous(t *testing.T) {
 	}
 
 	// 4. Capacity eviction (earliest-expiring slot evicted first)
-	smallStore := newBindStore()
-	smallStore.maxCap = 2
-	smallStore.minWait = 20 * time.Millisecond
-	smallStore.maxWait = 50 * time.Millisecond
-	smallStore.defaultWait = 20 * time.Millisecond
-	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	smallStore.now = func() time.Time { return baseTime }
-	_ = smallStore.Fulfill("token_earliest_0001", SnapshotPayload{WorkspaceName: "first"})
-	smallStore.now = func() time.Time { return baseTime.Add(10 * time.Second) }
-	_ = smallStore.Fulfill("token_second_000002", SnapshotPayload{WorkspaceName: "second"})
-	smallStore.now = func() time.Time { return baseTime.Add(20 * time.Second) }
-	_ = smallStore.Fulfill("token_third_0000003", SnapshotPayload{WorkspaceName: "third"})
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	smallStore := bind.NewStore[SnapshotPayload](bind.Options{
+		MaxEntries: 2,
+		MaxWait:    50 * time.Millisecond,
+		Clock:      func() time.Time { return now },
+	})
+	tokFirst := "token_earliest_000000001"
+	tokSecond := "token_second_00000000002"
+	tokThird := "token_third_000000000003"
+	_ = smallStore.Fulfill(tokFirst, SnapshotPayload{WorkspaceName: "first"})
+	now = now.Add(10 * time.Second)
+	_ = smallStore.Fulfill(tokSecond, SnapshotPayload{WorkspaceName: "second"})
+	now = now.Add(10 * time.Second)
+	_ = smallStore.Fulfill(tokThird, SnapshotPayload{WorkspaceName: "third"})
 
-	smallStore.mu.Lock()
-	_, earliestExists := smallStore.slots["token_earliest_0001"]
-	slotCount := len(smallStore.slots)
-	smallStore.mu.Unlock()
-	if slotCount != 2 || earliestExists {
-		t.Fatalf("expected earliest-expiring token to be evicted (count=%d, earliestExists=%v)", slotCount, earliestExists)
-	}
-	if got, ok, _ := smallStore.Wait(ctx, "token_second_000002", 20*time.Millisecond); !ok || got.WorkspaceName != "second" {
+	if got, ok, _ := smallStore.Wait(ctx, tokSecond, 20*time.Millisecond); !ok || got.WorkspaceName != "second" {
 		t.Fatalf("expected second token to survive eviction: ok=%v got=%+v", ok, got)
 	}
-	if got, ok, _ := smallStore.Wait(ctx, "token_third_0000003", 20*time.Millisecond); !ok || got.WorkspaceName != "third" {
+	if got, ok, _ := smallStore.Wait(ctx, tokThird, 20*time.Millisecond); !ok || got.WorkspaceName != "third" {
 		t.Fatalf("expected third token to survive eviction: ok=%v got=%+v", ok, got)
 	}
-	if _, ok, _ := smallStore.Wait(ctx, "token_earliest_0001", 20*time.Millisecond); ok {
+	if _, ok, _ := smallStore.Wait(ctx, tokFirst, 20*time.Millisecond); ok {
 		t.Fatalf("expected evicted earliest token to remain absent on Wait")
 	}
 
 	// 5. End-to-end wire test: open_godoctor(workspace, bind_token) -> godoctor_ui_wait_bind
 	ws := t.TempDir()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "godoctor-bind-test", Version: "0.0.1"}, nil)
-	fastStore := newBindStore()
-	fastStore.minWait = 30 * time.Millisecond
-	fastStore.maxWait = 100 * time.Millisecond
-	fastStore.defaultWait = 50 * time.Millisecond
+	fastStore := bind.NewStore[SnapshotPayload](bind.Options{
+		MaxWait: 100 * time.Millisecond,
+	})
 	registerWithDeps(srv, t.TempDir(), fastStore, newJobManager())
 	cs := connectTestClient(t, srv, uiClientCaps())
 
-	wireTok := "WireBindToken_123456"
+	wireTok := "WireBindToken_1234567890"
 	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_godoctor",
 		Arguments: map[string]any{"workspace": ws, "bind_token": wireTok},
@@ -443,24 +451,24 @@ func TestPathGuardConfinement(t *testing.T) {
 	outside := t.TempDir()
 
 	// Non-$HOME workspace (e.g. /tmp/... or /var/folders/...) succeeds with zero allowlist config.
-	canonWS, err := ValidateWorkspacePath(ws)
+	canonWS, err := ResolveWorkspaceDir(ws)
 	if err != nil {
 		t.Fatalf("expected non-$HOME temp workspace to pass: %v", err)
 	}
 
-	// Bare "keychains" directory is allowed (B12 fix), while Library/Keychains is blocked.
+	// Bare "keychains" directory is allowed, while Library/Keychains is blocked.
 	bareKeychains := filepath.Join(ws, "projects", "keychains")
 	if err := os.MkdirAll(bareKeychains, 0750); err != nil {
 		t.Fatalf("mkdir bare keychains: %v", err)
 	}
-	if _, err := ValidateWorkspacePath(bareKeychains); err != nil {
+	if _, err := ResolveWorkspaceDir(bareKeychains); err != nil {
 		t.Fatalf("expected bare projects/keychains dir to be allowed, got: %v", err)
 	}
 	libKeychains := filepath.Join(ws, "Library", "Keychains")
 	if err := os.MkdirAll(libKeychains, 0750); err != nil {
 		t.Fatalf("mkdir Library/Keychains: %v", err)
 	}
-	if _, err := ValidateWorkspacePath(libKeychains); err == nil {
+	if _, err := ResolveWorkspaceDir(libKeychains); err == nil {
 		t.Fatalf("expected Library/Keychains to be rejected")
 	}
 
@@ -470,18 +478,18 @@ func TestPathGuardConfinement(t *testing.T) {
 	}
 
 	// Null byte rejected.
-	if _, err := ValidateWorkspacePath(ws + "\x00bad"); err == nil {
+	if _, err := ResolveWorkspaceDir(ws + "\x00bad"); err == nil {
 		t.Fatalf("expected null byte path to be rejected")
 	}
 
 	// Raw ".." traversal rejected.
-	if _, err := ValidateWorkspacePath(ws + "/sub/.."); err == nil {
+	if _, err := ResolveWorkspaceDir(ws + "/sub/.."); err == nil {
 		t.Fatalf("expected .. traversal path to be rejected")
 	}
 
 	// OS system directories rejected.
 	for _, sysDir := range []string{"/etc", "/Library/Keychains"} {
-		if _, err := ValidateWorkspacePath(sysDir); err == nil {
+		if _, err := ResolveWorkspaceDir(sysDir); err == nil {
 			t.Fatalf("expected %s to be rejected", sysDir)
 		}
 	}
@@ -489,21 +497,25 @@ func TestPathGuardConfinement(t *testing.T) {
 	// Credential directories rejected (.ssh and .config/gcloud).
 	sshDir := filepath.Join(ws, ".ssh")
 	_ = os.MkdirAll(sshDir, 0750)
-	if _, err := ValidateWorkspacePath(sshDir); err == nil {
+	if _, err := ResolveWorkspaceDir(sshDir); err == nil {
 		t.Fatalf("expected .ssh to be rejected")
 	}
 	gcloudDir := filepath.Join(ws, ".config", "gcloud")
 	_ = os.MkdirAll(gcloudDir, 0750)
-	if _, err := ValidateWorkspacePath(gcloudDir); err == nil {
+	if _, err := ResolveWorkspaceDir(gcloudDir); err == nil {
 		t.Fatalf("expected .config/gcloud to be rejected")
 	}
 
-	// Dangling symlink on .godoctor.yaml rejected by confineWritePath & InitWorkspaceConfig.
+	// Dangling symlink on .godoctor.yaml rejected by guard.ResolveWrite & InitWorkspaceConfig.
 	danglingCfg := filepath.Join(canonWS, ".godoctor.yaml")
 	if err := os.Symlink(filepath.Join(outside, "nonexistent-target.yaml"), danglingCfg); err != nil {
 		t.Fatalf("symlink dangling .godoctor.yaml: %v", err)
 	}
-	if _, err := confineWritePath(canonWS, ".godoctor.yaml"); err == nil {
+	guard, err := newPathGuard()
+	if err != nil {
+		t.Fatalf("newPathGuard: %v", err)
+	}
+	if _, err := guard.ResolveWrite(canonWS, ".godoctor.yaml"); err == nil {
 		t.Fatalf("expected dangling symlink on .godoctor.yaml to be rejected")
 	}
 	if _, err := InitWorkspaceConfig(canonWS); err == nil {
@@ -524,18 +536,28 @@ func TestPathGuardConfinement(t *testing.T) {
 	}
 	_ = os.Remove(escapedDot)
 
-	// Writes inside PLUGIN_ROOT and GODOCTOR_PLUGIN_ROOT rejected.
+	// Writes inside PLUGIN_ROOT rejected; unexpanded "${PLUGIN_ROOT}" placeholder ignored safely.
 	t.Setenv("PLUGIN_ROOT", canonWS)
-	if _, err := confineWritePath(canonWS, ".godoctor.yaml"); err == nil {
-		t.Fatalf("expected confineWritePath to reject writes inside PLUGIN_ROOT")
+	guardPluginRoot, err := newPathGuard()
+	if err != nil {
+		t.Fatalf("newPathGuard(PLUGIN_ROOT): %v", err)
+	}
+	if _, err := guardPluginRoot.ResolveWrite(canonWS, ".godoctor.yaml"); err == nil {
+		t.Fatalf("expected ResolveWrite to reject writes inside PLUGIN_ROOT")
 	}
 	if err := SaveUIState(canonWS, &UIState{Version: 1}); err == nil {
 		t.Fatalf("expected SaveUIState to reject writes inside PLUGIN_ROOT")
 	}
-	t.Setenv("PLUGIN_ROOT", "")
-	t.Setenv("GODOCTOR_PLUGIN_ROOT", canonWS)
-	if _, err := InitWorkspaceConfig(canonWS); err == nil {
-		t.Fatalf("expected InitWorkspaceConfig to reject writes inside GODOCTOR_PLUGIN_ROOT")
+	t.Setenv("PLUGIN_ROOT", "${PLUGIN_ROOT}")
+	guardPlaceholder, err := newPathGuard()
+	if err != nil {
+		t.Fatalf("newPathGuard(placeholder): %v", err)
+	}
+	if _, err := guardPlaceholder.ResolveWrite(canonWS, ".godoctor.yaml"); err != nil {
+		t.Fatalf("expected unexpanded ${PLUGIN_ROOT} placeholder not to block valid workspace writes: %v", err)
+	}
+	if got := os.Getenv("PLUGIN_ROOT"); got != "${PLUGIN_ROOT}" {
+		t.Fatalf("expected PLUGIN_ROOT env preserved, got %q", got)
 	}
 }
 
@@ -564,26 +586,19 @@ func TestHasGoModAcceptsGoWork(t *testing.T) {
 
 func TestPrefsPathPrecedenceAndPlaceholderRejection(t *testing.T) {
 	t.Setenv("PLUGIN_DATA", "/env/plugin-data")
-	t.Setenv("GODOCTOR_DATA_DIR", "/env/godoctor-data")
 
-	// 1. Explicit dataDir wins over PLUGIN_DATA and GODOCTOR_DATA_DIR.
+	// 1. Explicit dataDir wins over PLUGIN_DATA.
 	if got := prefsPath("/explicit/data"); got != filepath.Join("/explicit/data", "preferences.json") {
 		t.Fatalf("expected explicit dataDir precedence, got %q", got)
 	}
 
-	// 2. Unexpanded ${PLUGIN_DATA} in dataDir is ignored; PLUGIN_DATA wins over GODOCTOR_DATA_DIR.
+	// 2. Unexpanded ${PLUGIN_DATA} in dataDir is ignored; PLUGIN_DATA wins.
 	if got := prefsPath("${PLUGIN_DATA}"); got != filepath.Join("/env/plugin-data", "preferences.json") {
-		t.Fatalf("expected PLUGIN_DATA precedence over GODOCTOR_DATA_DIR, got %q", got)
+		t.Fatalf("expected PLUGIN_DATA precedence over unexpanded flag, got %q", got)
 	}
 
-	// 3. Unexpanded ${PLUGIN_DATA} in env falls through to GODOCTOR_DATA_DIR.
+	// 3. Unexpanded ${PLUGIN_DATA} in env falls through to os.UserConfigDir()/godoctor.
 	t.Setenv("PLUGIN_DATA", "${PLUGIN_DATA}")
-	if got := prefsPath(""); got != filepath.Join("/env/godoctor-data", "preferences.json") {
-		t.Fatalf("expected GODOCTOR_DATA_DIR fallback when PLUGIN_DATA is unexpanded placeholder, got %q", got)
-	}
-
-	// 4. Unexpanded placeholder in GODOCTOR_DATA_DIR falls through to os.UserConfigDir()/godoctor.
-	t.Setenv("GODOCTOR_DATA_DIR", "${GODOCTOR_DATA_DIR}")
 	got := prefsPath("")
 	if strings.Contains(got, "${") || !strings.HasSuffix(got, filepath.Join("godoctor", "preferences.json")) {
 		t.Fatalf("expected UserConfigDir/godoctor/preferences.json fallback, got %q", got)
@@ -773,16 +788,21 @@ func TestJobManagerLifecycleAndWireTools(t *testing.T) {
 	if doneStatus == nil || doneStatus.Snapshot == nil || doneStatus.Snapshot.WorkspaceDir != ws || len(doneStatus.Logs) < 2 {
 		t.Fatalf("expected completed job with snapshot and logs, got %+v", doneStatus)
 	}
+	if !strings.HasSuffix(doneStatus.Logs[0], "] step 1") || !strings.HasPrefix(doneStatus.Logs[0], "[") {
+		t.Fatalf("expected [HH:MM:SS] formatted log line, got %q", doneStatus.Logs[0])
+	}
 	if active := jm.ActiveForWorkspace(ws); active != nil {
 		t.Fatalf("expected no active job after completion, got %+v", active)
 	}
 
-	// 2. Start -> Cancel -> cancelled
+	// 2. Start -> Cancel -> reports Cancelling while unwinding, then transitions to cancelled
 	cancelledCh := make(chan struct{})
+	releaseCancel := make(chan struct{})
 	j2, err := jm.Start(ws, "test", "complete", "dirty", func(ctx context.Context, logf func(string)) (*SnapshotPayload, error) {
 		logf("waiting for cancel")
 		<-ctx.Done()
 		close(cancelledCh)
+		<-releaseCancel
 		return nil, ctx.Err()
 	})
 	if err != nil {
@@ -792,14 +812,15 @@ func TestJobManagerLifecycleAndWireTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	if cancelSt.Status != "cancelled" {
-		t.Fatalf("expected cancelled status immediately on Cancel, got %+v", cancelSt)
+	if cancelSt.Status != "running" || cancelSt.Progress != "Cancelling..." {
+		t.Fatalf("expected honest running/Cancelling... while worker holds lock, got %+v", cancelSt)
 	}
 	select {
 	case <-cancelledCh:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("job context was not cancelled")
 	}
+	close(releaseCancel)
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if jm.ActiveForWorkspace(ws) == nil {
@@ -812,15 +833,16 @@ func TestJobManagerLifecycleAndWireTools(t *testing.T) {
 		t.Fatalf("expected finished cancelled status, got st=%+v err=%v", finalJ2, err)
 	}
 
-	// 3. Wire test for godoctor_ui_job_status and godoctor_ui_job_cancel
+	// 3. Wire test for godoctor_ui_job_status, godoctor_ui_job_cancel, and Close() shutdown cleanup
 	realWS := t.TempDir()
-	canonWS, err := ValidateWorkspacePath(realWS)
+	canonWS, err := ResolveWorkspaceDir(realWS)
 	if err != nil {
-		t.Fatalf("ValidateWorkspacePath: %v", err)
+		t.Fatalf("ResolveWorkspaceDir: %v", err)
 	}
 	wireJM := newJobManager()
 	srv := mcp.NewServer(&mcp.Implementation{Name: "godoctor-job-wire", Version: "0.0.1"}, nil)
-	registerWithDeps(srv, t.TempDir(), newBindStore(), wireJM)
+	closeApp := registerWithDeps(srv, t.TempDir(), bind.NewStore[SnapshotPayload](bind.Options{}), wireJM)
+	defer closeApp()
 	cs := connectTestClient(t, srv, uiClientCaps())
 
 	wireJob, err := wireJM.Start(canonWS, "test", "complete", "all", func(ctx context.Context, logf func(string)) (*SnapshotPayload, error) {
@@ -853,14 +875,46 @@ func TestJobManagerLifecycleAndWireTools(t *testing.T) {
 		t.Fatalf("godoctor_ui_job_cancel failed: res=%+v err=%v", cancelRes, err)
 	}
 	cancelled := decodeStructured[JobStatus](t, cancelRes)
-	if cancelled.Status != "cancelled" {
-		t.Fatalf("expected cancelled wire status, got %+v", cancelled)
+	if cancelled.Status != "cancelled" && cancelled.Status != "running" {
+		t.Fatalf("expected running or cancelled wire status, got %+v", cancelled)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st, gErr := wireJM.Get(canonWS, wireJob.ID)
+		if gErr == nil && st.Status == "cancelled" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st, gErr := wireJM.Get(canonWS, wireJob.ID); gErr != nil || st.Status != "cancelled" {
+		t.Fatalf("expected wire job to reach cancelled status, got st=%+v err=%v", st, gErr)
 	}
 
-	// 4. Bounded recent finished jobs (max 16) evicts oldest finished entries.
-	capJM := newJobManager()
+	// Verify Close() cancels active jobs on shutdown.
+	shutdownDone := make(chan struct{})
+	if _, err := wireJM.Start(canonWS, "test", "complete", "all", func(ctx context.Context, _ func(string)) (*SnapshotPayload, error) {
+		<-ctx.Done()
+		close(shutdownDone)
+		return nil, ctx.Err()
+	}); err != nil {
+		t.Fatalf("Start shutdown job: %v", err)
+	}
+	closeApp()
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected Register cleanup func to cancel active background job on shutdown")
+	}
+
+	// 4. Bounded recent finished jobs evicts oldest finished entries.
+	const maxHist = 4
+	capJM := &jobManager{
+		mgr:        jobs.NewManager(jobs.Options{MaxHistory: maxHist}),
+		activeByWS: make(map[string]string),
+		metaByID:   make(map[string]*jobMeta),
+	}
 	var ids []string
-	for i := 0; i < maxFinishedJobs+2; i++ {
+	for i := 0; i < maxHist+2; i++ {
 		wsKey := fmt.Sprintf("/tmp/cap-ws-%d", i)
 		doneCh := make(chan struct{})
 		st, startErr := capJM.Start(wsKey, "test", "complete", "all", func(context.Context, func(string)) (*SnapshotPayload, error) {
@@ -872,23 +926,84 @@ func TestJobManagerLifecycleAndWireTools(t *testing.T) {
 		}
 		ids = append(ids, st.ID)
 		<-doneCh
-		// Wait for goroutine to move job into finished ring.
+		// Wait for kit manager to transition state and evict finished jobs.
 		dl := time.Now().Add(time.Second)
 		for time.Now().Before(dl) && capJM.ActiveForWorkspace(wsKey) != nil {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	capJM.mu.Lock()
-	finishedLen := len(capJM.finished)
-	capJM.mu.Unlock()
-	if finishedLen != maxFinishedJobs {
-		t.Fatalf("expected finished history bounded to %d, got %d", maxFinishedJobs, finishedLen)
+	if got := len(capJM.mgr.List()); got != maxHist {
+		t.Fatalf("expected finished history bounded to %d, got %d", maxHist, got)
 	}
 	if _, err := capJM.Get("/tmp/cap-ws-0", ids[0]); err == nil {
 		t.Fatalf("expected oldest finished job to be evicted")
 	}
 	if st, err := capJM.Get(fmt.Sprintf("/tmp/cap-ws-%d", len(ids)-1), ids[len(ids)-1]); err != nil || st.Status != "done" {
 		t.Fatalf("expected newest finished job to remain present, got st=%+v err=%v", st, err)
+	}
+}
+
+func TestAppOnlySnapshotAllowsLargePayloadsOver1MiB(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/large\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	canonWS, err := ResolveWorkspaceDir(ws)
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceDir: %v", err)
+	}
+
+	// Create >1.2 MiB of triage items so open_godoctor truncates via leanSnapshot while
+	// godoctor_ui_snapshot hydrates the full payload without hitting mcpui's 1 MiB model cap.
+	bigMsg := strings.Repeat("x", 1024)
+	items := make([]TriageItem, 1300)
+	for i := range items {
+		items[i] = TriageItem{
+			Fingerprint: fmt.Sprintf("fp-%04d", i),
+			Stage:       "lint",
+			Severity:    "warn",
+			Package:     "./pkg/large",
+			File:        "pkg/large/file.go",
+			Line:        i + 1,
+			Message:     bigMsg,
+		}
+	}
+	if err := SaveUIState(canonWS, &UIState{
+		Version:   1,
+		LastBuild: &GateboardRun{Scope: "all", Items: items},
+	}); err != nil {
+		t.Fatalf("SaveUIState: %v", err)
+	}
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "godoctor-large", Version: "0.0.1"}, nil)
+	closeApp := Register(srv, t.TempDir())
+	defer closeApp()
+	cs := connectTestClient(t, srv, uiClientCaps())
+
+	ctx := context.Background()
+	openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_godoctor",
+		Arguments: map[string]any{"workspace": canonWS},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_godoctor failed: res=%+v err=%v", openRes, err)
+	}
+	lean := decodeStructured[SnapshotPayload](t, openRes)
+	if !lean.Summary.TruncatedItems || len(lean.State.LastBuild.Items) != maxOpenItems {
+		t.Fatalf("expected lean open_godoctor to truncate items to %d, got truncated=%v len=%d",
+			maxOpenItems, lean.Summary.TruncatedItems, len(lean.State.LastBuild.Items))
+	}
+
+	fullRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "godoctor_ui_snapshot",
+		Arguments: map[string]any{"workspace": canonWS},
+	})
+	if err != nil || fullRes.IsError {
+		t.Fatalf("godoctor_ui_snapshot failed on >1 MiB payload: res=%+v err=%v", fullRes, err)
+	}
+	full := decodeStructured[SnapshotPayload](t, fullRes)
+	if len(full.State.LastBuild.Items) != len(items) {
+		t.Fatalf("expected full hydrated snapshot with %d items, got %d", len(items), len(full.State.LastBuild.Items))
 	}
 }
 
@@ -971,22 +1086,28 @@ func TestDetectWorktreeAndLayer2Fallback(t *testing.T) {
 	canonPrimary, _ := filepath.EvalSymlinks(primary)
 	canonLinked, _ := filepath.EvalSymlinks(linked)
 
-	pInfo := DetectWorktree(ctx, canonPrimary)
-	if pInfo.Kind != "primary" || pInfo.Branch != "main" || pInfo.RepoRoot != canonPrimary || pInfo.RepoName != "myrepo" {
+	pInfo, err := worktree.Detect(ctx, canonPrimary)
+	if err != nil {
+		t.Fatalf("worktree.Detect primary: %v", err)
+	}
+	if pInfo.Kind != worktree.KindPrimary || pInfo.Branch != "main" || primaryRepoRoot(pInfo) != canonPrimary || pInfo.RepoName != "myrepo" {
 		t.Fatalf("unexpected primary worktree info: %+v (want root %s)", pInfo, canonPrimary)
 	}
 
-	lInfo := DetectWorktree(ctx, canonLinked)
-	if lInfo.Kind != "linked" || lInfo.Branch != "feat/wt-test" || lInfo.RepoRoot != canonPrimary || lInfo.RepoName != "myrepo" {
+	lInfo, err := worktree.Detect(ctx, canonLinked)
+	if err != nil {
+		t.Fatalf("worktree.Detect linked: %v", err)
+	}
+	if lInfo.Kind != worktree.KindLinked || lInfo.Branch != "feat/wt-test" || primaryRepoRoot(lInfo) != canonPrimary || lInfo.RepoName != "myrepo" {
 		t.Fatalf("unexpected linked worktree info: %+v (want root %s)", lInfo, canonPrimary)
 	}
 
-	// Verify linked worktree inherits Layer 2 .godoctor.yaml from RepoRoot when absent in worktree.
+	// Verify linked worktree inherits Layer 2 .godoctor.yaml from primary repo root when absent in worktree.
 	settings := GetSettingsPayload(ctx, canonLinked, t.TempDir(), false, true)
 	if !settings.WorkspaceConfigExists || settings.WorkspaceConfigPath != filepath.Join(canonPrimary, ".godoctor.yaml") {
 		t.Fatalf("expected linked worktree to fall back to primary .godoctor.yaml, got exists=%v path=%q", settings.WorkspaceConfigExists, settings.WorkspaceConfigPath)
 	}
-	if settings.Worktree.Kind != "linked" {
+	if settings.Worktree.Kind != worktree.KindLinked {
 		t.Fatalf("expected SettingsPayload.Worktree.Kind == linked, got %+v", settings.Worktree)
 	}
 	cfg := loadWorkspaceConfig(canonLinked, canonPrimary)

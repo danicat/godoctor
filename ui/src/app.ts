@@ -1,8 +1,11 @@
+import { App } from '@modelcontextprotocol/ext-apps';
 import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+  connectAndBindTheme,
+  createConnectWorkspaceView,
+  createSettingsDialog,
+  type BindWaitBurstResult,
+  type ConnectWorkspaceViewHandle,
+} from '@danicat/mcp-app-kit-ui';
 import { z } from 'zod';
 
 interface TriageItem {
@@ -121,10 +124,11 @@ interface ToolchainSummary {
 }
 
 interface WorktreeInfo {
-  kind: string;
-  repo_name: string;
-  branch: string;
-  repo_root?: string;
+  kind: 'none' | 'primary' | 'linked';
+  root?: string;
+  common_dir?: string;
+  repo_name?: string;
+  branch?: string;
 }
 
 interface JobStatus {
@@ -188,10 +192,22 @@ interface StagedTarget {
 }
 
 const STAGE_STATUS_CLASSES = new Set(['ok', 'fail', 'warn', 'skipped', 'idle']);
-const SEVERITY_CLASSES = new Set(['error', 'warn', 'info']);
 
-const app = new App({ name: 'GoDoctor', version: '0.35.0' }, {});
+const app = new App({ name: 'GoDoctor', version: '0.35.1' }, {});
+const inHostIframe =
+  typeof window !== 'undefined' &&
+  window.parent !== undefined &&
+  window.parent !== window;
 
+const settingsDialog = createSettingsDialog({
+  title: 'GoDoctor Settings',
+  onOpen: () => {
+    hideTooltip();
+    void loadSettings();
+  },
+});
+
+let connectView: ConnectWorkspaceViewHandle<SnapshotPayload> | null = null;
 let snapshot: SnapshotPayload | null = null;
 let activeWorkspace = '';
 let activeTab: 'gateboard' | 'coverage' | 'tests' = 'gateboard';
@@ -204,8 +220,6 @@ let expandedKey = '';
 let focusIdx = 0;
 let canMessage = false;
 let canContext = false;
-let bindConnecting = false;
-let bindGeneration = 0;
 let stateRevision = 0;
 let activeTipTarget: HTMLElement | null = null;
 let activeJob: JobStatus | null = null;
@@ -234,9 +248,17 @@ function safeStageStatus(status: unknown): string {
   return STAGE_STATUS_CLASSES.has(v) ? v : 'idle';
 }
 
-function safeSeverity(severity: unknown): string {
-  const v = String(severity ?? '');
-  return SEVERITY_CLASSES.has(v) ? v : 'info';
+function pillVariant(kind: unknown): string {
+  switch (String(kind ?? '')) {
+    case 'error':
+      return 'kit-pill-danger';
+    case 'warn':
+      return 'kit-pill-warning';
+    case 'ok':
+      return 'kit-pill-success';
+    default:
+      return 'kit-pill-neutral';
+  }
 }
 
 function isUnbound(): boolean {
@@ -313,7 +335,7 @@ function startJobPolling(ws: string, jobId: string) {
 
 async function pollJobLoop(ws: string, jobId: string, gen: number) {
   while (gen === jobPollGeneration && activeWorkspace === ws) {
-    await waitPollDelay(1500);
+    await waitPollDelay(jobCancelling ? 250 : 1500);
     if (gen !== jobPollGeneration || activeWorkspace !== ws) return;
 
     const job = await callAppTool<JobStatus>(
@@ -419,6 +441,15 @@ async function cancelActiveJob() {
   } else {
     activeJob = res;
     renderJobPanel();
+    if (jobPollWake) {
+      const wake = jobPollWake;
+      jobPollWake = null;
+      if (jobPollTimer !== null) {
+        clearTimeout(jobPollTimer);
+        jobPollTimer = null;
+      }
+      wake();
+    }
   }
 }
 
@@ -443,8 +474,7 @@ function showTooltip(target: HTMLElement) {
     hideTooltip();
     return;
   }
-  const dlg = $<HTMLDialogElement>('settings-dialog');
-  if (dlg.open && !dlg.contains(target)) {
+  if (settingsDialog.dialog.open && !settingsDialog.dialog.contains(target)) {
     hideTooltip();
     return;
   }
@@ -512,6 +542,64 @@ function wireTooltips() {
   window.addEventListener('resize', () => hideTooltip());
 }
 
+async function callWaitBindTool(
+  params: { bind_token: string; timeout_ms: number },
+  signal: AbortSignal
+): Promise<BindWaitBurstResult<SnapshotPayload>> {
+  const res = await app.callServerTool(
+    {
+      name: 'godoctor_ui_wait_bind',
+      arguments: {
+        bind_token: params.bind_token,
+        timeout_ms: params.timeout_ms,
+      },
+    },
+    { signal }
+  );
+  if (res.isError) {
+    return {
+      status: 'error',
+      message: extractHostError(res, 'Workspace connection failed.'),
+    };
+  }
+  const data = res.structuredContent as WaitBindPayload | undefined;
+  if (data?.bound && data.snapshot?.workspace_dir) {
+    return { status: 'bound', payload: data.snapshot };
+  }
+  return { status: 'pending' };
+}
+
+function handleBoundSnapshot(incoming: SnapshotPayload) {
+  applySnapshot(incoming);
+  if (
+    incoming.has_go_mod &&
+    (incoming.summary?.truncated_items || incoming.summary?.truncated_coverage)
+  ) {
+    void hydrateSnapshot(incoming.workspace_dir);
+  }
+}
+
+function mountConnectView() {
+  connectView?.destroy();
+  const mountEl = $('unbound-mount');
+  mountEl.replaceChildren();
+  connectView = createConnectWorkspaceView<SnapshotPayload>({
+    appName: 'GoDoctor',
+    entrypointTool: 'open_godoctor',
+    canSendMessage: canMessage,
+    sendMessage: async (text) =>
+      app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text }],
+      }),
+    callWaitTool: callWaitBindTool,
+    onBound: (incoming) => {
+      handleBoundSnapshot(incoming);
+    },
+  });
+  mountEl.appendChild(connectView.element);
+}
+
 function applySnapshot(data: SnapshotPayload, preserveControls = false) {
   stateRevision++;
   const prevWs = activeWorkspace;
@@ -519,7 +607,6 @@ function applySnapshot(data: SnapshotPayload, preserveControls = false) {
 
   if (data.workspace_dir && !data.needs_workspace) {
     activeWorkspace = data.workspace_dir;
-    bindConnecting = false;
     if (prevWs && prevWs !== activeWorkspace) {
       staged.clear();
       expandedKey = '';
@@ -535,6 +622,9 @@ function applySnapshot(data: SnapshotPayload, preserveControls = false) {
     activeJob = null;
     jobCancelling = false;
     jobNotice = '';
+    if (!connectView || connectView.getState() === 'bound') {
+      mountConnectView();
+    }
   }
 
   if (activeWorkspace && data.active_job?.status === 'running') {
@@ -572,78 +662,6 @@ async function hydrateSnapshot(ws: string) {
   if (!full) return;
   if (stateRevision !== rev || activeWorkspace !== ws) return;
   applySnapshot(full, true);
-}
-
-async function connectWorkspace() {
-  if (!canMessage || bindConnecting) return;
-
-  const gen = ++bindGeneration;
-  bindConnecting = true;
-  showError('');
-  renderZone3();
-
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-
-  const text = [
-    `[GoDoctor · Connect Workspace]`,
-    `Open this conversation's active workspace in GoDoctor by calling open_godoctor with the active workspace path and bind_token "${token}".`,
-  ].join('\n');
-
-  try {
-    const res = await app.sendMessage({
-      role: 'user',
-      content: [{ type: 'text', text }],
-    });
-    if (isHostError(res)) {
-      if (gen === bindGeneration) {
-        bindConnecting = false;
-        renderZone3();
-        showError(extractHostError(res, 'Could not request workspace from chat. Retry or open GoDoctor from chat.'));
-      }
-      return;
-    }
-  } catch (err) {
-    if (gen === bindGeneration) {
-      bindConnecting = false;
-      renderZone3();
-      showError(`Could not request workspace from chat: ${String(err)}`);
-    }
-    return;
-  }
-
-  for (let burst = 0; burst < 5; burst++) {
-    if (gen !== bindGeneration || activeWorkspace) return;
-    const res = await callAppTool<WaitBindPayload>('godoctor_ui_wait_bind', {
-      bind_token: token,
-      timeout_ms: 12000,
-    });
-    if (gen !== bindGeneration || activeWorkspace) return;
-    if (!res) {
-      bindConnecting = false;
-      renderZone3();
-      return;
-    }
-    if (res.bound && res.snapshot?.workspace_dir) {
-      ++bindGeneration;
-      bindConnecting = false;
-      applySnapshot(res.snapshot);
-      if (
-        res.snapshot.has_go_mod &&
-        (res.snapshot.summary?.truncated_items || res.snapshot.summary?.truncated_coverage)
-      ) {
-        void hydrateSnapshot(res.snapshot.workspace_dir);
-      }
-      return;
-    }
-  }
-
-  if (gen === bindGeneration && !activeWorkspace) {
-    bindConnecting = false;
-    renderZone3();
-    showError('Agent did not respond in time. Retry or open GoDoctor from chat.');
-  }
 }
 
 function renderAll() {
@@ -738,10 +756,10 @@ function renderJobPanel() {
       <article class="gd-card gd-job-card">
         <div class="gd-card-head">
           <div class="gd-action-group">
-            <span class="gd-badge warn">RUNNING</span>
+            <span class="kit-pill kit-pill-warning gd-badge-sm">RUNNING</span>
             <strong>${esc(title || 'BACKGROUND JOB')}</strong>
           </div>
-          <button id="btn-cancel-job" class="gd-btn gd-btn-danger" type="button" ${jobCancelling ? 'disabled' : ''}>
+          <button id="btn-cancel-job" class="kit-btn gd-btn-sm gd-btn-danger" type="button" ${jobCancelling ? 'disabled' : ''}>
             ${jobCancelling ? 'Cancelling...' : 'Cancel'}
           </button>
         </div>
@@ -773,19 +791,28 @@ function renderJobPanel() {
 
 function renderZone3() {
   renderJobPanel();
+  const unboundMount = $('unbound-mount');
   const content = $('zone3-content');
+
   if (isUnbound()) {
-    renderUnboundCard(content);
+    unboundMount.classList.remove('hidden');
+    content.classList.add('hidden');
+    content.innerHTML = '';
     return;
   }
+
+  unboundMount.classList.add('hidden');
+  content.classList.remove('hidden');
+
   if (!snapshot?.has_go_mod) {
     content.innerHTML = `
-      <article class="gd-card gd-unbound-card">
+      <article class="gd-card gd-empty-card">
         <strong>No Go module found</strong>
         <div class="gd-card-msg">No go.mod or go.work found in this workspace. Open a Go project from chat to run GoDoctor checks.</div>
       </article>`;
     return;
   }
+
   const compact = snapshot?.preferences?.compact_cards ? 'compact' : '';
   if (activeTab === 'gateboard') {
     renderGateboard(content, compact);
@@ -793,25 +820,6 @@ function renderZone3() {
     renderCoverage(content, compact);
   } else {
     renderTests(content, compact);
-  }
-}
-
-function renderUnboundCard(container: HTMLElement) {
-  if (canMessage) {
-    container.innerHTML = `
-      <article class="gd-card gd-unbound-card">
-        <strong>Connect Workspace</strong>
-        <div class="gd-card-msg">Bind GoDoctor to this conversation's active Go workspace to run builds, tests, and coverage checks.</div>
-        <button id="btn-connect-workspace" class="gd-btn gd-btn-primary" type="button" ${bindConnecting ? 'disabled' : ''}>
-          ${bindConnecting ? 'Connecting...' : 'Connect Workspace'}
-        </button>
-      </article>`;
-  } else {
-    container.innerHTML = `
-      <article class="gd-card gd-unbound-card">
-        <strong>Connect Workspace</strong>
-        <div class="gd-card-msg">Open your Go project in GoDoctor through chat to start inspecting builds, tests, and coverage.</div>
-      </article>`;
   }
 }
 
@@ -860,7 +868,7 @@ function renderGateboard(container: HTMLElement, compact: string) {
         <article class="gd-card ${compact} ${idx === focusIdx ? 'focused' : ''} ${it.dismissed ? 'dismissed' : ''}">
           <div class="gd-card-head">
             <span class="gd-card-title" data-tip="${esc(loc)}">${esc(loc)}</span>
-            <span class="gd-badge ${safeSeverity(it.severity)}">${esc(it.stage)}</span>
+            <span class="kit-pill ${pillVariant(it.severity)} gd-badge-sm">${esc(it.stage)}</span>
           </div>
           <div class="gd-card-msg">${esc(it.message)}</div>
           <div class="gd-card-actions">
@@ -908,7 +916,7 @@ function renderCoverage(container: HTMLElement, compact: string) {
         .map((sp) => `L${sp.start_line}-${sp.end_line} (${sp.stmts} stmts)`)
         .join(', ');
       const mutBadge = fn.mutants_alive
-        ? `<span class="gd-badge warn">${fn.mutants_alive} ${fn.mutants_alive === 1 ? 'mutant' : 'mutants'}</span>`
+        ? `<span class="kit-pill kit-pill-warning gd-badge-sm">${fn.mutants_alive} ${fn.mutants_alive === 1 ? 'mutant' : 'mutants'}</span>`
         : '';
       return `
         <article class="gd-card ${compact}">
@@ -916,8 +924,8 @@ function renderCoverage(container: HTMLElement, compact: string) {
             <span class="gd-card-title" data-tip="${esc(fn.file)}:${fn.start_line}">${esc(fn.func)}</span>
             <div class="gd-action-group">
               ${mutBadge}
-              ${fn.dead ? `<span class="gd-badge error">dead</span>` : ''}
-              <span class="gd-badge ${clampedPct >= 80 ? 'ok' : clampedPct >= 50 ? 'warn' : 'error'}">${pct}%</span>
+              ${fn.dead ? `<span class="kit-pill kit-pill-danger gd-badge-sm">dead</span>` : ''}
+              <span class="kit-pill ${clampedPct >= 80 ? 'kit-pill-success' : clampedPct >= 50 ? 'kit-pill-warning' : 'kit-pill-danger'} gd-badge-sm">${pct}%</span>
             </div>
           </div>
           <div class="gd-bar-track"><div class="gd-bar-fill ${barCls}" style="width:${pct}%"></div></div>
@@ -955,7 +963,7 @@ function renderTests(container: HTMLElement, compact: string) {
     <div class="gd-card ${compact}">
       <div class="gd-card-head">
         <strong>${esc(run.level.toUpperCase())} · ${esc(run.scope)}</strong>
-        <span class="gd-badge ${run.failed > 0 ? 'error' : 'ok'}">${run.passed} pass · ${run.failed} fail · ${run.skipped} skip</span>
+        <span class="kit-pill ${run.failed > 0 ? 'kit-pill-danger' : 'kit-pill-success'} gd-badge-sm">${run.passed} pass · ${run.failed} fail · ${run.skipped} skip</span>
       </div>
       ${run.note ? `<div class="gd-card-msg">${esc(run.note)}</div>` : ''}
     </div>`;
@@ -969,7 +977,7 @@ function renderTests(container: HTMLElement, compact: string) {
           <article class="gd-card ${compact}">
             <div class="gd-card-head">
               <span class="gd-card-title">${esc(f.test)}</span>
-              <span class="gd-badge error">FAIL</span>
+              <span class="kit-pill kit-pill-danger gd-badge-sm">FAIL</span>
             </div>
             <div class="gd-drawer">${esc(f.output || 'Test failed')}</div>
             <div class="gd-card-actions">
@@ -995,7 +1003,7 @@ function renderTests(container: HTMLElement, compact: string) {
           .map((b) => {
             const delta =
               b.delta_ns_pct !== undefined
-                ? `<span class="gd-badge ${b.delta_ns_pct > 5 ? 'error' : b.delta_ns_pct < -5 ? 'ok' : 'info'}">${b.delta_ns_pct > 0 ? '+' : ''}${b.delta_ns_pct.toFixed(1)}%</span>`
+                ? `<span class="kit-pill ${b.delta_ns_pct > 5 ? 'kit-pill-danger' : b.delta_ns_pct < -5 ? 'kit-pill-success' : 'kit-pill-neutral'} gd-badge-sm">${b.delta_ns_pct > 0 ? '+' : ''}${b.delta_ns_pct.toFixed(1)}%</span>`
                 : '';
             return `
               <div class="gd-tool-row">
@@ -1015,7 +1023,7 @@ function renderTests(container: HTMLElement, compact: string) {
           <article class="gd-card ${compact}">
             <div class="gd-card-head">
               <span class="gd-card-title">${esc(m.file)}:${m.line}</span>
-              <span class="gd-badge warn">MUTANT</span>
+              <span class="kit-pill kit-pill-warning gd-badge-sm">MUTANT</span>
             </div>
             <div class="gd-card-msg">${esc(m.message)}</div>
             <div class="gd-card-actions">
@@ -1175,7 +1183,7 @@ async function openWorkspaceFile(relFile: string) {
         method: 'com.google.antigravity/toggle-aux-pane',
         params: { tabType: 'fileView', uri },
       },
-      z.object({ isError: z.boolean().optional() }).passthrough()
+      z.looseObject({ isError: z.boolean().optional() })
     );
   } catch {
     // Host does not support toggle-aux-pane on this surface
@@ -1211,17 +1219,14 @@ function toggleStage(id: string, checked: boolean, target: StagedTarget | null) 
   renderZone4();
 }
 
-async function openSettings() {
-  hideTooltip();
-  const dlg = $<HTMLDialogElement>('settings-dialog');
-  $('settings-body').textContent = 'Loading settings...';
-  dlg.showModal();
+async function loadSettings() {
+  settingsDialog.body.textContent = 'Loading settings...';
   const data = await callAppTool<SettingsPayload>('godoctor_ui_settings', {
     workspace: activeWorkspace,
     action: 'get',
   });
   if (!data) {
-    $('settings-body').textContent = 'Could not load settings.';
+    settingsDialog.body.textContent = 'Could not load settings.';
     return;
   }
   renderSettingsBody(data);
@@ -1229,26 +1234,31 @@ async function openSettings() {
 
 function renderSettingsBody(data: SettingsPayload) {
   const toolsHtml = (data.toolchain?.tools || [])
-    .map(
-      (t) => `
+    .map((t) => {
+      const pillCls =
+        t.status === 'OK' ? 'kit-pill-success' : t.status === 'MISSING' ? 'kit-pill-danger' : 'kit-pill-warning';
+      return `
       <div class="gd-tool-row">
         <div>
           <strong>${esc(t.display_name)}</strong>
           <div class="gd-staged-summary">${esc(t.installed_version || 'not installed')}</div>
         </div>
-        <span class="gd-badge ${t.status === 'OK' ? 'ok' : t.status === 'MISSING' ? 'error' : 'warn'}">${esc(t.status)}</span>
-      </div>`
-    )
+        <span class="kit-pill ${pillCls}">${esc(t.status)}</span>
+      </div>`;
+    })
     .join('');
 
   const workspaceConfigHtml = data.workspace_dir
     ? `
-      <section>
-        <h3 class="gd-section-title">Workspace Config</h3>
-        <div class="gd-section-sub gd-mono-path">${esc(data.workspace_config_path)}</div>
+      <section class="kit-settings-card">
+        <div class="kit-settings-card-header">
+          <h3 class="kit-settings-card-title">Workspace Config</h3>
+          <span class="kit-pill ${data.workspace_config_exists ? 'kit-pill-success' : 'kit-pill-neutral'}">${data.workspace_config_exists ? 'Active' : 'Default'}</span>
+        </div>
+        <code class="kit-code">${esc(data.workspace_config_path)}</code>
         <div class="gd-pref-row">
-          <span>${data.workspace_config_exists ? 'Active workspace config' : 'Using default settings'}</span>
-          ${!data.workspace_config_exists ? `<button id="btn-init-cfg" class="gd-btn" type="button">Create .godoctor.yaml</button>` : ''}
+          <span class="kit-settings-card-detail">${data.workspace_config_exists ? 'Active workspace config' : 'Using default settings'}</span>
+          ${!data.workspace_config_exists ? `<button id="btn-init-cfg" class="kit-btn gd-btn-sm" type="button">Create .godoctor.yaml</button>` : ''}
         </div>
       </section>`
     : '';
@@ -1260,16 +1270,21 @@ function renderSettingsBody(data: SettingsPayload) {
     compact_cards: false,
   };
 
-  $('settings-body').innerHTML = `
-    <section>
-      <h3 class="gd-section-title">Toolchain</h3>
-      <div class="gd-section-sub">Checks Go tools installed on PATH</div>
-      ${toolsHtml}
+  settingsDialog.body.innerHTML = `
+    <section class="kit-settings-card">
+      <div class="kit-settings-card-header">
+        <h3 class="kit-settings-card-title">Toolchain</h3>
+        <span class="kit-pill ${data.toolchain?.missing_count ? 'kit-pill-warning' : 'kit-pill-success'}">${data.toolchain?.ok_count ?? 0}/${data.toolchain?.total_count ?? 0} OK</span>
+      </div>
+      <p class="kit-settings-card-detail">Checks Go tools installed on PATH</p>
+      <div>${toolsHtml}</div>
     </section>
     ${workspaceConfigHtml}
-    <section>
-      <h3 class="gd-section-title">Preferences</h3>
-      <div class="gd-section-sub">Saved to preferences.json</div>
+    <section class="kit-settings-card">
+      <div class="kit-settings-card-header">
+        <h3 class="kit-settings-card-title">Preferences</h3>
+      </div>
+      <p class="kit-settings-card-detail">Saved to preferences.json</p>
       <div class="gd-pref-row">
         <label for="pref-level">Default test level</label>
         <select id="pref-level" class="gd-select">
@@ -1297,10 +1312,12 @@ function renderSettingsBody(data: SettingsPayload) {
         <label for="pref-compact">Compact cards</label>
         <input id="pref-compact" type="checkbox" ${prefs.compact_cards ? 'checked' : ''} />
       </div>
-      <button id="btn-save-prefs" class="gd-btn gd-btn-primary" type="button">Save Preferences</button>
+      <div class="kit-settings-card-actions">
+        <button id="btn-save-prefs" class="kit-btn kit-btn-primary gd-btn-sm" type="button">Save Preferences</button>
+      </div>
     </section>`;
 
-  $('btn-init-cfg')?.addEventListener('click', async () => {
+  settingsDialog.body.querySelector<HTMLButtonElement>('#btn-init-cfg')?.addEventListener('click', async () => {
     const updated = await callAppTool<SettingsPayload>('godoctor_ui_settings', {
       workspace: activeWorkspace || data.workspace_dir,
       action: 'init_config',
@@ -1308,7 +1325,7 @@ function renderSettingsBody(data: SettingsPayload) {
     if (updated) renderSettingsBody(updated);
   });
 
-  $('btn-save-prefs')?.addEventListener('click', async () => {
+  settingsDialog.body.querySelector<HTMLButtonElement>('#btn-save-prefs')?.addEventListener('click', async () => {
     const nextPrefs: Preferences = {
       default_test_level: $<HTMLSelectElement>('pref-level').value,
       default_scope: $<HTMLSelectElement>('pref-scope').value === 'all' ? 'all' : 'dirty',
@@ -1327,7 +1344,11 @@ function renderSettingsBody(data: SettingsPayload) {
       if (snapshot) {
         snapshot.preferences = updated.preferences;
       }
-      renderSettingsBody(updated);
+      const merged: SettingsPayload = {
+        ...updated,
+        toolchain: updated.toolchain?.total_count ? updated.toolchain : data.toolchain,
+      };
+      renderSettingsBody(merged);
       renderAll();
     }
   });
@@ -1408,10 +1429,6 @@ function wireEvents() {
   // Zone 3 delegation
   $('zone3').addEventListener('click', async (e) => {
     const el = e.target as HTMLElement;
-    if (el.closest('#btn-connect-workspace')) {
-      await connectWorkspace();
-      return;
-    }
     if (el.closest('#btn-cancel-job')) {
       await cancelActiveJob();
       return;
@@ -1516,34 +1533,17 @@ function wireEvents() {
   $('btn-clear-attached').addEventListener('click', () => { void handleClearAttached(); });
   $('btn-send').addEventListener('click', () => { void handleSend(); });
 
-  // Settings dialog + light-dismiss fallback
-  const dlg = $<HTMLDialogElement>('settings-dialog');
-  $('btn-settings').addEventListener('click', () => { void openSettings(); });
-  $('btn-close-settings').addEventListener('click', () => dlg.close());
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    dlg.addEventListener('click', (event) => {
-      if (event.target !== dlg) return;
-      const rect = dlg.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (!inside) dlg.close();
-    });
-  }
+  // Settings dialog trigger (closedBy fallback + ⌘, shortcut managed by createSettingsDialog)
+  $('btn-settings').addEventListener('click', () => {
+    settingsDialog.open();
+  });
 
-  // Keyboard shortcuts: Cmd+, for settings; Cmd+Enter / Shift+Cmd+Enter for Zone 4; j/k for Gateboard
+  // Keyboard shortcuts: Cmd+Enter / Shift+Cmd+Enter for Zone 4; j/k for Gateboard
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       hideTooltip();
     }
-    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
-      e.preventDefault();
-      void openSettings();
-      return;
-    }
-    if (dlg.open) return;
+    if (settingsDialog.dialog.open) return;
 
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isUnbound() && snapshot?.has_go_mod) {
       if (e.shiftKey) {
@@ -1571,37 +1571,33 @@ function wireEvents() {
 }
 
 async function boot() {
+  mountConnectView();
   wireEvents();
 
-  // Register handlers BEFORE connect() so no tool result is missed
-  app.ontoolresult = (result) => {
+  // Register toolresult handler BEFORE connect() so no initial tool result is missed.
+  app.addEventListener('toolresult', (result) => {
     if (result?.structuredContent) {
       const incoming = result.structuredContent as unknown as SnapshotPayload;
       if (incoming.workspace_dir && !incoming.needs_workspace) {
-        bindGeneration++;
-        bindConnecting = false;
-        applySnapshot(incoming);
-        if (incoming.has_go_mod && (incoming.summary?.truncated_items || incoming.summary?.truncated_coverage)) {
-          void hydrateSnapshot(incoming.workspace_dir);
+        if (connectView && connectView.getState() !== 'bound') {
+          connectView.notifyExternalBound(incoming);
+        } else {
+          handleBoundSnapshot(incoming);
         }
       } else if (!activeWorkspace) {
         applySnapshot(incoming);
       }
     }
-  };
-  app.onhostcontextchanged = (ctx) => {
-    if (ctx.theme) applyDocumentTheme(ctx.theme);
-    if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  };
+  });
 
-  await app.connect();
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  await connectAndBindTheme(app, { skipConnect: !inHostIframe });
 
-  const caps = app.getHostCapabilities();
-  canMessage = !!caps?.message;
-  canContext = !!caps?.updateModelContext;
+  if (inHostIframe) {
+    const caps = app.getHostCapabilities();
+    canMessage = !!caps?.message;
+    canContext = !!caps?.updateModelContext;
+    connectView?.setCanSendMessage(canMessage);
+  }
 
   renderAll();
 }

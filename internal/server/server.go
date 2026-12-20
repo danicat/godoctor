@@ -34,6 +34,7 @@ func WithDataDir(dir string) Option {
 type Server struct {
 	mcpServer    *mcp.Server
 	registerOnce sync.Once
+	closeMCPApp  func()
 	instructions string
 	dataDir      string
 }
@@ -63,6 +64,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.RegisterHandlers(); err != nil {
 		return fmt.Errorf("failed to register handlers: %w", err)
 	}
+	defer func() {
+		if s.closeMCPApp != nil {
+			s.closeMCPApp()
+		}
+	}()
 	return s.mcpServer.Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -75,7 +81,7 @@ func (s *Server) RegisterHandlers() error {
 		readdocs.Register(s.mcpServer)
 		testquery.Register(s.mcpServer)
 		selene.Register(s.mcpServer)
-		mcpapp.Register(s.mcpServer, s.dataDir)
+		s.closeMCPApp = mcpapp.Register(s.mcpServer, s.dataDir)
 	})
 	return nil
 }

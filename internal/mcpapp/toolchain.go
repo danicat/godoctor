@@ -9,6 +9,8 @@ import (
 
 	"github.com/danicat/godoctor/internal/config"
 	"github.com/danicat/godoctor/internal/versioncheck"
+	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/worktree"
 )
 
 // ToolchainSummary provides compact Zone 1 badge stats + full Layer 1 Settings detail.
@@ -25,33 +27,64 @@ type SettingsPayload struct {
 	Toolchain        ToolchainSummary `json:"toolchain"`
 	ConfigLoadedFrom string           `json:"config_loaded_from"`
 	// Layer 2: Per-workspace .godoctor.yaml status.
-	WorkspaceDir          string       `json:"workspace_dir"`
-	Worktree              WorktreeInfo `json:"worktree"`
-	WorkspaceConfigExists bool         `json:"workspace_config_exists"`
-	WorkspaceConfigPath   string       `json:"workspace_config_path"`
+	WorkspaceDir          string        `json:"workspace_dir"`
+	Worktree              worktree.Info `json:"worktree"`
+	WorkspaceConfigExists bool          `json:"workspace_config_exists"`
+	WorkspaceConfigPath   string        `json:"workspace_config_path"`
 	// Layer 3: Local UI ergonomics (${PLUGIN_DATA}/preferences.json).
 	Preferences     Preferences `json:"preferences"`
 	PreferencesPath string      `json:"preferences_path"`
 }
 
-// loadWorkspaceConfig loads <workspaceDir>/.godoctor.yaml, falling back to <repoRoot>/.godoctor.yaml
-// for linked Git worktrees, and finally config.NewDefaultConfig() when absent.
+func primaryRepoRoot(wt worktree.Info) string {
+	if wt.CommonDir != "" && filepath.Base(wt.CommonDir) == ".git" {
+		return filepath.Dir(wt.CommonDir)
+	}
+	return wt.Root
+}
+
+// resolveWorkspaceConfig resolves and loads <workspaceDir>/.godoctor.yaml once,
+// falling back to <repoRoot>/.godoctor.yaml for linked Git worktrees, and finally
+// config.NewDefaultConfig() when absent.
+func resolveWorkspaceConfig(workspaceDir, repoRoot string) (cfg *config.Config, exists bool, cfgPath string) {
+	ws := strings.TrimSpace(workspaceDir)
+	if ws != "" {
+		cfgPath = filepath.Join(ws, ".godoctor.yaml")
+	}
+	guard, err := newPathGuard()
+	if err != nil {
+		return config.NewDefaultConfig(), false, cfgPath
+	}
+
+	candidates := []string{ws}
+	if root := strings.TrimSpace(repoRoot); root != "" && root != ws {
+		candidates = append(candidates, root)
+	}
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		resolved, err := guard.ResolveRead(dir, ".godoctor.yaml")
+		if err != nil {
+			continue
+		}
+		info, statErr := os.Stat(resolved)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		exists = true
+		cfgPath = resolved
+		if loaded, loadErr := config.Load(resolved); loadErr == nil && loaded != nil {
+			return loaded, true, resolved
+		}
+		break
+	}
+	return config.NewDefaultConfig(), exists, cfgPath
+}
+
 func loadWorkspaceConfig(workspaceDir, repoRoot string) *config.Config {
-	if ws := strings.TrimSpace(workspaceDir); ws != "" {
-		if resolved, err := confinePath(ws, ".godoctor.yaml", false); err == nil {
-			if cfg, loadErr := config.Load(resolved); loadErr == nil && cfg != nil {
-				return cfg
-			}
-		}
-	}
-	if root := strings.TrimSpace(repoRoot); root != "" && root != strings.TrimSpace(workspaceDir) {
-		if resolved, err := confinePath(root, ".godoctor.yaml", false); err == nil {
-			if cfg, loadErr := config.Load(resolved); loadErr == nil && cfg != nil {
-				return cfg
-			}
-		}
-	}
-	return config.NewDefaultConfig()
+	cfg, _, _ := resolveWorkspaceConfig(workspaceDir, repoRoot)
+	return cfg
 }
 
 func configuredToolSpecs(cfg *config.Config) []versioncheck.ToolSpec {
@@ -82,7 +115,10 @@ func configuredToolSpecs(cfg *config.Config) []versioncheck.ToolSpec {
 
 // CheckToolchain probes all registered GoDoctor tools using workspace .godoctor.yaml config.
 func CheckToolchain(ctx context.Context, workspaceDir, repoRoot string, noCache bool) ToolchainSummary {
-	cfg := loadWorkspaceConfig(workspaceDir, repoRoot)
+	return checkToolchainWithConfig(ctx, loadWorkspaceConfig(workspaceDir, repoRoot), noCache)
+}
+
+func checkToolchainWithConfig(ctx context.Context, cfg *config.Config, noCache bool) ToolchainSummary {
 	var statuses []versioncheck.ToolStatus
 	if noCache {
 		checker := versioncheck.NewChecker(versioncheck.WithNoCache(true))
@@ -125,37 +161,27 @@ func GetSettingsPayload(ctx context.Context, workspaceDir, dataDir string, fresh
 		return SettingsPayload{
 			Toolchain:        tc,
 			ConfigLoadedFrom: "defaults",
+			Worktree:         worktree.Info{Kind: worktree.KindNone},
 			Preferences:      prefs,
 			PreferencesPath:  pPath,
 		}
 	}
 
-	wt := DetectWorktree(ctx, ws)
+	wt, _ := worktree.Detect(ctx, ws)
 	repoRoot := ""
-	if wt.Kind == "linked" {
-		repoRoot = wt.RepoRoot
+	if wt.Kind == worktree.KindLinked {
+		repoRoot = primaryRepoRoot(wt)
 	}
 
-	wsCfgPath := filepath.Join(ws, ".godoctor.yaml")
-	wsExists := false
-	if resolved, err := confinePath(ws, ".godoctor.yaml", false); err == nil {
-		wsCfgPath = resolved
-		wsExists = true
-	} else if repoRoot != "" {
-		if repoResolved, repoErr := confinePath(repoRoot, ".godoctor.yaml", false); repoErr == nil {
-			wsCfgPath = repoResolved
-			wsExists = true
-		}
-	}
-
+	cfg, wsExists, wsCfgPath := resolveWorkspaceConfig(ws, repoRoot)
 	loadedFrom := "defaults"
-	if cfg := loadWorkspaceConfig(ws, repoRoot); cfg != nil && cfg.LoadedFrom != "" {
+	if cfg != nil && cfg.LoadedFrom != "" {
 		loadedFrom = cfg.LoadedFrom
 	}
 
 	var tc ToolchainSummary
 	if probeToolchain {
-		tc = CheckToolchain(ctx, ws, repoRoot, fresh)
+		tc = checkToolchainWithConfig(ctx, cfg, fresh)
 	}
 
 	return SettingsPayload{
@@ -171,16 +197,20 @@ func GetSettingsPayload(ctx context.Context, workspaceDir, dataDir string, fresh
 }
 
 // InitWorkspaceConfig creates a minimal .godoctor.yaml if one does not already exist.
-// Target path is strictly confined with confineWritePath to prevent symlink escapes and PLUGIN_ROOT writes.
+// Target path is strictly confined with pathguard.ResolveWrite to prevent symlink escapes and PLUGIN_ROOT writes.
 func InitWorkspaceConfig(workspaceDir string) (string, error) {
-	wsCfgPath, err := confineWritePath(workspaceDir, ".godoctor.yaml")
+	guard, err := newPathGuard()
+	if err != nil {
+		return "", fmt.Errorf("init pathguard: %w", err)
+	}
+	wsCfgPath, err := guard.ResolveWrite(workspaceDir, ".godoctor.yaml")
 	if err != nil {
 		return "", fmt.Errorf("confine .godoctor.yaml: %w", err)
 	}
 	if _, err := os.Lstat(wsCfgPath); err == nil {
 		return wsCfgPath, nil
 	}
-	if err := os.WriteFile(wsCfgPath, []byte(config.MinimalConfigTemplate), 0600); err != nil {
+	if err := pathguard.WriteFileAtomic(wsCfgPath, []byte(config.MinimalConfigTemplate), 0o600); err != nil {
 		return "", fmt.Errorf("write .godoctor.yaml: %w", err)
 	}
 	return wsCfgPath, nil

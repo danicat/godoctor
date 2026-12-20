@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/danicat/godoctor/internal/config"
+	"github.com/danicat/godoctor/internal/mcpapp"
 	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
 	"github.com/danicat/godoctor/internal/versioncheck"
 )
@@ -370,75 +372,123 @@ func TestRun_MCP_RemovedFlagsRejected(t *testing.T) {
 	}
 }
 
+func TestRun_RootAcceptsDataDirAndVersion(t *testing.T) {
+	t.Run("root with --data-dir exits cleanly", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := Run(context.Background(), "1.2.3", []string{"--data-dir", t.TempDir()}, nil, &stdout, &stderr); err != nil {
+			t.Fatalf("expected --data-dir on root command to succeed, got: %v", err)
+		}
+		if !strings.Contains(stdout.String(), "Usage:") {
+			t.Fatalf("expected help output, got: %s", stdout.String())
+		}
+	})
+
+	t.Run("root with --version and --data-dir prints version", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := Run(context.Background(), "1.2.3", []string{"--version", "--data-dir", t.TempDir()}, nil, &stdout, &stderr); err != nil {
+			t.Fatalf("expected --version --data-dir to succeed, got: %v", err)
+		}
+		if got := strings.TrimSpace(stdout.String()); got != "1.2.3" {
+			t.Fatalf("expected version 1.2.3, got %q", got)
+		}
+	})
+}
+
 func TestResolveDataDir(t *testing.T) {
 	tests := []struct {
-		name            string
-		flagValue       string
-		pluginData      string
-		godoctorDataDir string
-		want            string
+		name       string
+		flagValue  string
+		pluginData string
+		want       string
 	}{
 		{
-			name:            "flag beats PLUGIN_DATA and GODOCTOR_DATA_DIR",
-			flagValue:       "/from/flag",
-			pluginData:      "/from/plugin",
-			godoctorDataDir: "/from/godoctor",
-			want:            "/from/flag",
+			name:       "flag beats PLUGIN_DATA",
+			flagValue:  "/from/flag",
+			pluginData: "/from/plugin",
+			want:       "/from/flag",
 		},
 		{
-			name:            "PLUGIN_DATA beats GODOCTOR_DATA_DIR when flag is empty",
-			flagValue:       "",
-			pluginData:      "/from/plugin",
-			godoctorDataDir: "/from/godoctor",
-			want:            "/from/plugin",
+			name:       "PLUGIN_DATA used when flag is empty",
+			flagValue:  "   ",
+			pluginData: "/from/plugin",
+			want:       "/from/plugin",
 		},
 		{
-			name:            "GODOCTOR_DATA_DIR used when flag and PLUGIN_DATA are empty",
-			flagValue:       "   ",
-			pluginData:      "",
-			godoctorDataDir: "/from/godoctor",
-			want:            "/from/godoctor",
+			name:       "unexpanded ${PLUGIN_DATA} in flag falls through to PLUGIN_DATA",
+			flagValue:  "${PLUGIN_DATA}",
+			pluginData: "/from/plugin",
+			want:       "/from/plugin",
 		},
 		{
-			name:            "unexpanded ${PLUGIN_DATA} in flag falls through to PLUGIN_DATA",
-			flagValue:       "${PLUGIN_DATA}",
-			pluginData:      "/from/plugin",
-			godoctorDataDir: "/from/godoctor",
-			want:            "/from/plugin",
+			name:       "unexpanded ${PLUGIN_DATA} everywhere returns empty",
+			flagValue:  "${PLUGIN_DATA}",
+			pluginData: "${PLUGIN_DATA}",
+			want:       "",
 		},
 		{
-			name:            "unexpanded ${PLUGIN_DATA} in flag and PLUGIN_DATA falls through to GODOCTOR_DATA_DIR",
-			flagValue:       "${PLUGIN_DATA}",
-			pluginData:      "${PLUGIN_DATA}",
-			godoctorDataDir: "/from/godoctor",
-			want:            "/from/godoctor",
+			name:       "embedded placeholders ignored everywhere",
+			flagValue:  "/prefix/${VAR}/suffix",
+			pluginData: "${PLUGIN_DATA}/sub",
+			want:       "",
 		},
 		{
-			name:            "partial placeholder syntax ignored everywhere",
-			flagValue:       "/prefix/${VAR}/suffix",
-			pluginData:      "dangling}brace",
-			godoctorDataDir: "${GODOCTOR_DATA_DIR}",
-			want:            "",
-		},
-		{
-			name:            "all empty returns empty",
-			flagValue:       "",
-			pluginData:      "",
-			godoctorDataDir: "",
-			want:            "",
+			name:       "all empty returns empty",
+			flagValue:  "",
+			pluginData: "",
+			want:       "",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PLUGIN_DATA", tc.pluginData)
-			t.Setenv("GODOCTOR_DATA_DIR", tc.godoctorDataDir)
 
-			got := resolveDataDir(tc.flagValue)
+			got := mcpapp.ResolveDataDir(tc.flagValue)
 			if got != tc.want {
-				t.Errorf("resolveDataDir(%q) = %q, want %q", tc.flagValue, got, tc.want)
+				t.Errorf("mcpapp.ResolveDataDir(%q) = %q, want %q", tc.flagValue, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEnsureUnixToolPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only PATH helper")
+	}
+	tmpHome := t.TempDir()
+	goBin := filepath.Join(tmpHome, "go", "bin")
+	brewBin := filepath.Join(tmpHome, "homebrew", "bin")
+	if err := os.MkdirAll(goBin, 0o755); err != nil {
+		t.Fatalf("mkdir go/bin: %v", err)
+	}
+	if err := os.MkdirAll(brewBin, 0o755); err != nil {
+		t.Fatalf("mkdir homebrew/bin: %v", err)
+	}
+
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("PATH", "/usr/bin")
+
+	ensureUnixToolPath()
+	parts := filepath.SplitList(os.Getenv("PATH"))
+	hasGoBin, hasBrewBin := false, false
+	for _, p := range parts {
+		if p == goBin {
+			hasGoBin = true
+		}
+		if p == brewBin {
+			hasBrewBin = true
+		}
+	}
+	if !hasGoBin || !hasBrewBin {
+		t.Fatalf("expected PATH to contain %q and %q, got %v", goBin, brewBin, parts)
+	}
+
+	// Second call must not duplicate entries.
+	countBefore := len(parts)
+	ensureUnixToolPath()
+	partsAfter := filepath.SplitList(os.Getenv("PATH"))
+	if len(partsAfter) != countBefore {
+		t.Fatalf("expected idempotent PATH, before=%d after=%d (%v)", countBefore, len(partsAfter), partsAfter)
 	}
 }
 

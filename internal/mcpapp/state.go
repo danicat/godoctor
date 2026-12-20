@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/stdio"
 )
 
 // TriageItem represents a normalized diagnostic or mutant surfaced in the Gateboard/Triage view.
@@ -128,14 +131,6 @@ type Preferences struct {
 	CompactCards     bool   `json:"compact_cards"`
 }
 
-// WorktreeInfo describes the Git checkout kind and owning repository for a workspace.
-type WorktreeInfo struct {
-	Kind     string `json:"kind"`      // "primary" | "linked" | ""
-	Branch   string `json:"branch"`    // active branch name or "HEAD"
-	RepoRoot string `json:"repo_root"` // canonical primary repository root
-	RepoName string `json:"repo_name"` // base name of RepoRoot
-}
-
 var (
 	wsLocksMu   sync.Mutex
 	wsRunLocks  = map[string]*sync.Mutex{}
@@ -202,10 +197,74 @@ func MakeFingerprint(stage, file string, line int, symbol, message string) strin
 
 const uiStateRelPath = ".godoctor/ui-state.json"
 
+var (
+	guardCacheMu    sync.Mutex
+	guardCacheKey   string
+	guardCacheValue *pathguard.Guard
+)
+
+// ResolveDataDir resolves the writable plugin data directory from an explicit flag
+// or PLUGIN_DATA, ignoring unexpanded host placeholders like "${PLUGIN_DATA}".
+func ResolveDataDir(flagValue string) string {
+	cleanFlag := strings.TrimSpace(flagValue)
+	if stdio.IsUnexpandedPlaceholder(cleanFlag) {
+		cleanFlag = ""
+	}
+	cleanPluginData := strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
+	if stdio.IsUnexpandedPlaceholder(cleanPluginData) {
+		cleanPluginData = ""
+	}
+	if dir, err := stdio.ResolveDataDir(cleanFlag, cleanPluginData); err == nil && dir != "" {
+		return dir
+	}
+	return ""
+}
+
+func newPathGuard() (*pathguard.Guard, error) {
+	rawPluginRoot := strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))
+	unexpanded := stdio.IsUnexpandedPlaceholder(rawPluginRoot)
+	pluginRoot := rawPluginRoot
+	if unexpanded {
+		pluginRoot = ""
+	}
+
+	key := pluginRoot + "\x00" + os.Getenv("HOME") + "\x00" + os.Getenv("USERPROFILE")
+	guardCacheMu.Lock()
+	defer guardCacheMu.Unlock()
+	if guardCacheValue != nil && guardCacheKey == key {
+		return guardCacheValue, nil
+	}
+
+	// Prevent pathguard.New from re-reading an unexpanded "${PLUGIN_ROOT}" placeholder.
+	if unexpanded {
+		orig, hadOrig := os.LookupEnv("PLUGIN_ROOT")
+		_ = os.Unsetenv("PLUGIN_ROOT")
+		defer func() {
+			if hadOrig {
+				_ = os.Setenv("PLUGIN_ROOT", orig)
+			}
+		}()
+	}
+
+	guard, err := pathguard.New(pathguard.Config{
+		PluginRoot: pluginRoot,
+	})
+	if err != nil {
+		return nil, err
+	}
+	guardCacheKey = key
+	guardCacheValue = guard
+	return guard, nil
+}
+
 // LoadUIState reads <workspace>/.godoctor/ui-state.json or returns an empty initialized UIState.
 // Symlink escapes and dangling symlinks under .godoctor are rejected rather than ignored.
 func LoadUIState(workspaceDir string) (*UIState, error) {
-	p, err := confinePath(workspaceDir, uiStateRelPath, true)
+	guard, err := newPathGuard()
+	if err != nil {
+		return nil, fmt.Errorf("init pathguard: %w", err)
+	}
+	p, err := guard.ResolveRead(workspaceDir, uiStateRelPath)
 	if err != nil {
 		return nil, fmt.Errorf("confine ui-state.json: %w", err)
 	}
@@ -235,38 +294,26 @@ func LoadUIState(workspaceDir string) (*UIState, error) {
 
 // SaveUIState atomically writes <workspace>/.godoctor/ui-state.json after strict path confinement.
 func SaveUIState(workspaceDir string, st *UIState) error {
-	p, err := confineWritePath(workspaceDir, uiStateRelPath)
+	guard, err := newPathGuard()
+	if err != nil {
+		return fmt.Errorf("init pathguard: %w", err)
+	}
+	p, err := guard.ResolveWrite(workspaceDir, uiStateRelPath)
 	if err != nil {
 		return fmt.Errorf("confine ui-state.json for write: %w", err)
 	}
 	st.Version = 1
 	st.UpdatedAt = time.Now().UTC()
-	if err := os.MkdirAll(filepath.Dir(p), 0750); err != nil {
-		return fmt.Errorf("create .godoctor dir: %w", err)
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
 	}
-	return writeJSONAtomic(p, st)
-}
-
-func validDataDir(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if strings.Contains(s, "${") && strings.Contains(s, "}") {
-		return ""
-	}
-	return s
+	return pathguard.WriteFileAtomic(p, data, 0o600)
 }
 
 func prefsPath(dataDir string) string {
-	for _, candidate := range []string{
-		dataDir,
-		os.Getenv("PLUGIN_DATA"),
-		os.Getenv("GODOCTOR_DATA_DIR"),
-	} {
-		if dir := validDataDir(candidate); dir != "" {
-			return filepath.Join(dir, "preferences.json")
-		}
+	if dir := ResolveDataDir(dataDir); dir != "" {
+		return filepath.Join(dir, "preferences.json")
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
@@ -304,35 +351,18 @@ func SavePreferences(dataDir string, prefs Preferences) error {
 	if p == "" {
 		return fmt.Errorf("cannot resolve preferences path")
 	}
-	if err := RejectPluginRootWrite(p); err != nil {
+	guard, err := newPathGuard()
+	if err != nil {
+		return fmt.Errorf("init pathguard: %w", err)
+	}
+	if err := guard.AssertNotPluginRoot(p); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0750); err != nil {
-		return fmt.Errorf("create preferences dir: %w", err)
-	}
-	return writeJSONAtomic(p, prefs)
-}
-
-func writeJSONAtomic(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return pathguard.WriteFileAtomic(p, data, 0o600)
 }
 
 // HasGoMod reports whether dir contains a go.mod or go.work file.
@@ -351,87 +381,11 @@ func HasGoMod(dir string) bool {
 // ResolveWorkspaceDir strictly validates and canonicalizes an explicit workspace directory.
 // Empty paths are rejected (zero cwd or "." fallback).
 func ResolveWorkspaceDir(dir string) (string, error) {
-	return ValidateWorkspacePath(dir)
-}
-
-// DetectWorktree identifies whether workspaceDir is a primary Git checkout, a linked Git
-// worktree, or not a Git repository, resolving symlinks cleanly for exact comparison.
-func DetectWorktree(ctx context.Context, workspaceDir string) WorktreeInfo {
-	if strings.TrimSpace(workspaceDir) == "" {
-		return WorktreeInfo{}
-	}
-	stdout, _, code := runSplit(ctx, workspaceDir, "git", "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD")
-	var toplevel, gitDir, commonDir, branch string
-	if code == 0 {
-		lines := nonEmptyLines(stdout)
-		if len(lines) < 4 {
-			return WorktreeInfo{}
-		}
-		toplevel, gitDir, commonDir, branch = lines[0], lines[1], lines[2], lines[3]
-	} else {
-		// Handle fresh repositories with an unborn HEAD (no commits yet).
-		out3, _, code3 := runSplit(ctx, workspaceDir, "git", "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
-		if code3 != 0 {
-			return WorktreeInfo{}
-		}
-		lines := nonEmptyLines(out3)
-		if len(lines) < 3 {
-			return WorktreeInfo{}
-		}
-		toplevel, gitDir, commonDir = lines[0], lines[1], lines[2]
-		if symOut, _, symCode := runSplit(ctx, workspaceDir, "git", "symbolic-ref", "--short", "HEAD"); symCode == 0 {
-			branch = strings.TrimSpace(string(symOut))
-		}
-	}
-
-	canonToplevel := resolveGitPath(workspaceDir, toplevel)
-	canonGitDir := resolveGitPath(workspaceDir, gitDir)
-	canonCommonDir := resolveGitPath(workspaceDir, commonDir)
-
-	kind := "primary"
-	repoRoot := canonToplevel
-	if canonGitDir != canonCommonDir {
-		kind = "linked"
-		repoRoot = resolveGitPath(workspaceDir, filepath.Dir(canonCommonDir))
-	}
-	repoName := ""
-	if repoRoot != "" {
-		repoName = filepath.Base(repoRoot)
-	}
-	return WorktreeInfo{
-		Kind:     kind,
-		Branch:   branch,
-		RepoRoot: repoRoot,
-		RepoName: repoName,
-	}
-}
-
-func nonEmptyLines(b []byte) []string {
-	var out []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
-		if s := strings.TrimSpace(line); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func resolveGitPath(baseDir, raw string) string {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return ""
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(baseDir, p)
-	}
-	abs, err := filepath.Abs(p)
+	guard, err := newPathGuard()
 	if err != nil {
-		return filepath.Clean(p)
+		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(abs)
+	return guard.ResolveRoot(strings.TrimSpace(dir))
 }
 
 // parseDirtyGoFiles extracts non-deleted dirty .go relative paths from `git status --porcelain`.

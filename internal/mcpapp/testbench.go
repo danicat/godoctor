@@ -256,7 +256,11 @@ func findTestQueryBinary(cfg *config.Config) string {
 
 func syncTestQueryDBForWorkspace(ctx context.Context, workspaceDir, tqBin string, pkgs []string) error {
 	relDB := filepath.Join(".godoctor", "testquery.db")
-	absDB, err := confineWritePath(workspaceDir, relDB)
+	guard, err := newPathGuard()
+	if err != nil {
+		return fmt.Errorf("init pathguard: %w", err)
+	}
+	absDB, err := guard.ResolveWrite(workspaceDir, relDB)
 	if err != nil {
 		return fmt.Errorf("confine %s: %w", relDB, err)
 	}
@@ -411,8 +415,12 @@ func runSeleneJSON(ctx context.Context, workspaceDir, seleneBin string, pkgs []s
 
 	args := []string{"-json"}
 	relDB := filepath.Join(".godoctor", "testquery.db")
-	if _, err := confinePath(workspaceDir, relDB, false); err == nil {
-		args = append(args, "--db", filepath.ToSlash(relDB))
+	if guard, gErr := newPathGuard(); gErr == nil {
+		if dbPath, err := guard.ResolveRead(workspaceDir, relDB); err == nil {
+			if _, statErr := os.Stat(dbPath); statErr == nil {
+				args = append(args, "--db", filepath.ToSlash(relDB))
+			}
+		}
 	}
 	args = append(args, pkgs...)
 
