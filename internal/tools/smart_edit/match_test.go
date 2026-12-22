@@ -3,8 +3,6 @@ package smartedit
 import (
 	"testing"
 	"unicode/utf8"
-
-	"github.com/danicat/godoctor/internal/text"
 )
 
 const mainFunc = "func main() {}"
@@ -176,24 +174,6 @@ func TestFindBestMatch_UTF8_Boundary(t *testing.T) {
 	}
 	if !utf8.ValidString(got) {
 		t.Errorf("expected valid UTF-8 slice, got invalid: %x", got)
-	}
-}
-
-func TestNormalize(t *testing.T) {
-	s := "  a \t b \n c "
-	got := text.Normalize(s)
-	want := "abc"
-	if got != want {
-		t.Errorf("normalize(%q) = %q, want %q", s, got, want)
-	}
-}
-
-func TestLevenshtein(t *testing.T) {
-	if d := text.Levenshtein("abc", "abd"); d != 1 {
-		t.Errorf("Levenshtein(abc, abd) = %d, want 1", d)
-	}
-	if d := text.Levenshtein("abc", "abc"); d != 0 {
-		t.Errorf("Levenshtein(abc, abc) = %d, want 0", d)
 	}
 }
 

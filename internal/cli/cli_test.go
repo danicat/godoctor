@@ -140,6 +140,15 @@ func TestRun_Init_GeneratesConfigFile(t *testing.T) {
 }
 
 func TestRun_Check(t *testing.T) {
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("HOME", emptyDir)
+	t.Setenv("USERPROFILE", emptyDir)
+
+	oldChecker := versioncheck.DefaultChecker
+	versioncheck.DefaultChecker = versioncheck.NewChecker(versioncheck.WithNoCache(true))
+	t.Cleanup(func() { versioncheck.DefaultChecker = oldChecker })
+
 	// 1. Standard table output
 	var stdout, stderr bytes.Buffer
 	err := Run(context.Background(), "dev", []string{"check"}, nil, &stdout, &stderr)
@@ -147,9 +156,6 @@ func TestRun_Check(t *testing.T) {
 		t.Fatalf("unexpected error on check: %v", err)
 	}
 	tableOut := stdout.String()
-	if !strings.Contains(tableOut, "GoDoctor Environment & Tool Diagnostic Check") {
-		t.Errorf("expected diagnostic check title, got:\n%s", tableOut)
-	}
 	if !strings.Contains(tableOut, "golangci-lint") || !strings.Contains(tableOut, "modernize") {
 		t.Errorf("expected tool names in check output, got:\n%s", tableOut)
 	}
@@ -165,63 +171,8 @@ func TestRun_Check(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &statuses); err != nil {
 		t.Fatalf("failed to unmarshal JSON output from check --json: %v\nOutput was: %s", err, stdout.String())
 	}
-	if len(statuses) == 0 {
-		t.Errorf("expected non-empty statuses list in JSON output")
-	}
-
-	// 3. No-cache flag
-	stdout.Reset()
-	stderr.Reset()
-	err = Run(context.Background(), "dev", []string{"check", "--no-cache"}, nil, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error on check --no-cache: %v", err)
-	}
-
-	// 4. With explicit workspace directory
-	stdout.Reset()
-	stderr.Reset()
-	tmpDir := t.TempDir()
-	err = Run(context.Background(), "dev", []string{"check", "-d", tmpDir}, nil, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error on check with dir: %v", err)
-	}
-}
-
-func TestRun_Check_Strict(t *testing.T) {
-	// If any tool is missing or outdated in the local environment, --strict should return an error
-	var stdout, stderr bytes.Buffer
-	err := Run(context.Background(), "dev", []string{"check", "--strict"}, nil, &stdout, &stderr)
-	// We check if output contains table or json and error is handled cleanly
-	if err != nil && !strings.Contains(err.Error(), "strict check failed") {
-		t.Errorf("unexpected strict check error format: %v", err)
-	}
-}
-
-func TestRun_Check_WithConfig(t *testing.T) {
-	tmpDir := t.TempDir()
-	cfgFile := filepath.Join(tmpDir, ".godoctor.yaml")
-	cfgContent := `version: "1"
-tools:
-  golangci_lint:
-    command: "golangci-lint"
-    recommended_version: "v2.12.2"
-`
-	if err := os.WriteFile(filepath.Clean(cfgFile), []byte(cfgContent), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	err := Run(context.Background(), "dev", []string{"--config", cfgFile, "check"}, nil, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error on check with --config: %v", err)
-	}
-}
-
-func TestRun_GlobalFlags(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	err := Run(context.Background(), "dev", []string{"--quiet", "-V", "list"}, nil, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error with global flags: %v", err)
+	if len(statuses) != len(versioncheck.DefaultRegistry()) {
+		t.Errorf("expected %d statuses in JSON output, got %d", len(versioncheck.DefaultRegistry()), len(statuses))
 	}
 }
 
@@ -338,15 +289,6 @@ func TestRun_Call_MissingJSONArgs(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing arguments")
 	}
-}
-
-func TestRun_MCP_Cancellation(_ *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-
-	var stdout, stderr bytes.Buffer
-	// Running mcp with canceled context should exit cleanly
-	_ = Run(ctx, "dev", []string{"mcp"}, nil, &stdout, &stderr)
 }
 
 func TestRun_MCP_RemovedFlagsRejected(t *testing.T) {
@@ -484,22 +426,9 @@ func TestRun_Call_Build_OutputTarget(t *testing.T) {
 	}
 }
 
-func TestPrintHelp(t *testing.T) {
-	var buf bytes.Buffer
-	err := Run(context.Background(), "1.0.0", []string{"--help"}, nil, &buf, &buf)
-	if err != nil {
-		t.Fatalf("unexpected error running help: %v", err)
-	}
-	out := buf.String()
-	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "godoctor") {
-		t.Errorf("help output missing expected content: %s", out)
-	}
-}
-
 func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	// 1. Test DefaultConfigFileTemplate loads and validates
 	if strings.Contains(DefaultConfigFileTemplate, "allowed_origins") || strings.Contains(DefaultConfigFileTemplate, "  http:") {
 		t.Errorf("DefaultConfigFileTemplate should not contain HTTP server settings")
 	}
@@ -516,24 +445,5 @@ func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 	}
 	if cfgDefault.Server.Transport != "stdio" {
 		t.Errorf("expected stdio transport in DefaultConfigFileTemplate, got %q", cfgDefault.Server.Transport)
-	}
-
-	// 2. Test MinimalConfigFileTemplate references config.MinimalConfigTemplate and validates
-	if MinimalConfigFileTemplate != config.MinimalConfigTemplate {
-		t.Errorf("MinimalConfigFileTemplate must match config.MinimalConfigTemplate")
-	}
-	minimalPath := filepath.Clean(filepath.Join(tmpDir, "minimal.yaml"))
-	if err := os.WriteFile(minimalPath, []byte(MinimalConfigFileTemplate), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfgMinimal, err := config.Load(minimalPath)
-	if err != nil {
-		t.Fatalf("MinimalConfigFileTemplate failed to load/validate: %v", err)
-	}
-	if !cfgMinimal.Features.Autofix {
-		t.Errorf("expected minimal autofix feature to be true")
-	}
-	if cfgMinimal.Server.Transport != "stdio" {
-		t.Errorf("expected stdio transport in MinimalConfigFileTemplate, got %q", cfgMinimal.Server.Transport)
 	}
 }

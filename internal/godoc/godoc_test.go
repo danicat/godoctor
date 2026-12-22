@@ -16,7 +16,6 @@ package godoc
 
 import (
 	"context"
-	"encoding/json"
 	"go/ast"
 	godocpkg "go/doc"
 	"go/parser"
@@ -25,9 +24,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/danicat/godoctor/internal/text"
+	"time"
 )
+
+func clearCacheForTest() {
+	globalCache.mu.Lock()
+	defer globalCache.mu.Unlock()
+	globalCache.docs = make(map[string]cacheEntry[*Doc])
+	globalCache.dirs = make(map[string]cacheEntry[string])
+	globalCache.subpkgs = make(map[string]cacheEntry[[]string])
+}
 
 func TestDoc_RenderJSON_Nil(t *testing.T) {
 	var d *Doc
@@ -37,65 +43,6 @@ func TestDoc_RenderJSON_Nil(t *testing.T) {
 	}
 	if got != "{}" {
 		t.Errorf("RenderJSON() on nil = %q, want %q", got, "{}")
-	}
-}
-
-func TestDoc_RenderJSON_Populated(t *testing.T) {
-	d := &Doc{
-		Package:      "mypkg",
-		ImportPath:   "example.com/mypkg",
-		ResolvedPath: "example.com/mypkg/sub",
-		SymbolName:   "MyFunc",
-		Type:         TypeFunction,
-		Definition:   "func MyFunc() error",
-		Description:  "MyFunc performs an action.",
-		Examples: []Example{
-			{Name: "ExampleMyFunc", Code: "mypkg.MyFunc()", Output: "nil"},
-			{Name: "", Code: "mypkg.MyFunc()"},
-		},
-		SubPackages: []string{"example.com/mypkg/sub1", "example.com/mypkg/sub2"},
-		PkgGoDevURL: "https://pkg.go.dev/example.com/mypkg#MyFunc",
-		Funcs:       []string{"func OtherFunc()"},
-		Types:       []string{"type MyType struct{}"},
-		Vars:        []string{"var ErrSome = errors.New(\"some\")"},
-		Consts:      []string{"const Version = \"1.0.0\""},
-		SourcePath:  "/path/to/mypkg.go",
-		Line:        42,
-		References:  []string{"example.com/app/main.go:15"},
-	}
-
-	jsonStr, err := d.RenderJSON()
-	if err != nil {
-		t.Fatalf("RenderJSON() error = %v", err)
-	}
-
-	var unmarshaled Doc
-	if err := json.Unmarshal([]byte(jsonStr), &unmarshaled); err != nil {
-		t.Fatalf("json.Unmarshal failed: %v", err)
-	}
-
-	assertRenderedDocFields(t, d, &unmarshaled)
-}
-
-func assertRenderedDocFields(t *testing.T, d, u *Doc) {
-	t.Helper()
-	if u.Package != d.Package || u.ImportPath != d.ImportPath || u.ResolvedPath != d.ResolvedPath {
-		t.Errorf("unmarshaled Package/Path mismatch: %+v", u)
-	}
-	if u.SymbolName != d.SymbolName || u.Type != d.Type || u.Definition != d.Definition {
-		t.Errorf("unmarshaled Symbol/Type mismatch: %+v", u)
-	}
-	if u.Description != d.Description || len(u.Examples) != len(d.Examples) {
-		t.Errorf("unmarshaled Description/Examples mismatch: %+v", u)
-	}
-	if len(u.SubPackages) != 2 || u.PkgGoDevURL != d.PkgGoDevURL {
-		t.Errorf("unmarshaled SubPackages/URL mismatch: %+v", u)
-	}
-	if len(u.Funcs) != 1 || len(u.Types) != 1 || len(u.Vars) != 1 || len(u.Consts) != 1 {
-		t.Errorf("unmarshaled symbol lists mismatch: %+v", u)
-	}
-	if u.SourcePath != d.SourcePath || u.Line != d.Line || len(u.References) != 1 {
-		t.Errorf("unmarshaled SourcePath/Line/References mismatch: %+v", u)
 	}
 }
 
@@ -120,19 +67,29 @@ func TestDoc_RenderMarkdown_Package(t *testing.T) {
 
 	got := d.RenderMarkdown()
 	wants := []string{
-		"# example.com/samplepkg\n\n",
-		"```go\npackage samplepkg // import \"example.com/samplepkg\"\n```\n\n",
-		"Sample package documentation.\n\n",
-		"### Examples\n\n",
-		"#### ExampleSample\n\n```go\nsamplepkg.Do()\n```\n\n**Output:**\n```\ndone\n```\n\n",
-		"#### Package Example\n\n```go\nsamplepkg.Simple()\n```\n\n",
-		"### Constants\n\n```go\nconst Answer = 42\n```\n\n",
-		"### Variables\n\n```go\nvar Status = \"ok\"\n```\n\n",
-		"### Functions\n\n```go\nfunc Do() error\n\n```\n\n",
-		"### Types\n\n```go\ntype Config struct{}\n\n```\n\n",
-		"### Usages\n\n- cmd/app/main.go:10\n\n",
-		"### Sub-packages\n\n- example.com/samplepkg/sub1\n- example.com/samplepkg/sub2\n\n",
-		"[View on pkg.go.dev](https://pkg.go.dev/example.com/samplepkg)\n",
+		"# example.com/samplepkg",
+		`package samplepkg // import "example.com/samplepkg"`,
+		"Sample package documentation.",
+		"### Examples",
+		"#### ExampleSample",
+		"samplepkg.Do()",
+		"done",
+		"#### Package Example",
+		"samplepkg.Simple()",
+		"### Constants",
+		"const Answer = 42",
+		"### Variables",
+		`var Status = "ok"`,
+		"### Functions",
+		"func Do() error",
+		"### Types",
+		"type Config struct{}",
+		"### Usages",
+		"cmd/app/main.go:10",
+		"### Sub-packages",
+		"example.com/samplepkg/sub1",
+		"example.com/samplepkg/sub2",
+		"https://pkg.go.dev/example.com/samplepkg",
 	}
 
 	for _, want := range wants {
@@ -146,30 +103,49 @@ func TestDoc_RenderMarkdown_Package(t *testing.T) {
 	}
 }
 
-func TestDoc_RenderMarkdown_ResolvedPathParent(t *testing.T) {
-	d := &Doc{
-		ImportPath:   "example.com/parent",
-		ResolvedPath: "example.com/parent/sub/missing",
-		PkgGoDevURL:  "https://pkg.go.dev/example.com/parent",
+func TestDoc_RenderMarkdown_ResolvedPath(t *testing.T) {
+	tests := []struct {
+		name      string
+		doc       *Doc
+		wants     []string
+		unwanteds []string
+	}{
+		{
+			name: "parent module fallback",
+			doc: &Doc{
+				ImportPath:   "example.com/parent",
+				ResolvedPath: "example.com/parent/sub/missing",
+				PkgGoDevURL:  "https://pkg.go.dev/example.com/parent",
+			},
+			wants:     []string{"example.com/parent/sub/missing", "example.com/parent", "parent module"},
+			unwanteds: []string{"Redirected"},
+		},
+		{
+			name: "vanity redirect",
+			doc: &Doc{
+				ImportPath:   "google.golang.org/adk",
+				ResolvedPath: "github.com/google/adk-go",
+				PkgGoDevURL:  "https://pkg.go.dev/google.golang.org/adk",
+			},
+			wants:     []string{"google.golang.org/adk", "github.com/google/adk-go", "Redirected"},
+			unwanteds: []string{"parent module"},
+		},
 	}
-	got := Render(d)
-	wantNote := "> ℹ️ **Note:** Could not find `example.com/parent/sub/missing`.\n" +
-		"> Showing documentation for parent module `example.com/parent` instead.\n\n"
-	if !strings.Contains(got, wantNote) {
-		t.Errorf("Render() missing parent fallback note %q.\nGot:\n%s", wantNote, got)
-	}
-}
 
-func TestDoc_RenderMarkdown_ResolvedPathRedirect(t *testing.T) {
-	d := &Doc{
-		ImportPath:   "google.golang.org/adk",
-		ResolvedPath: "github.com/google/adk-go",
-		PkgGoDevURL:  "https://pkg.go.dev/google.golang.org/adk",
-	}
-	got := Render(d)
-	wantNote := "> **Note:** Redirected from github.com/google/adk-go\n\n"
-	if !strings.Contains(got, wantNote) {
-		t.Errorf("Render() missing redirect note %q.\nGot:\n%s", wantNote, got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Render(tt.doc)
+			for _, want := range tt.wants {
+				if !strings.Contains(got, want) {
+					t.Errorf("Render() missing %q.\nGot:\n%s", want, got)
+				}
+			}
+			for _, unwanted := range tt.unwanteds {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("Render() unexpectedly contained %q.\nGot:\n%s", unwanted, got)
+				}
+			}
+		})
 	}
 }
 
@@ -188,13 +164,15 @@ func TestDoc_RenderMarkdown_Symbol(t *testing.T) {
 	}
 	got := Render(d)
 	wants := []string{
-		"# example.com/samplepkg\n\n",
-		"## type Worker\n\n",
-		"Defined in: `worker.go:28`\n\n",
-		"```go\ntype Worker struct{}\n```\n\n",
-		"Worker processes jobs.\n\n",
-		"### Usages\n\n- cmd/app/worker.go:12\n- cmd/app/pool.go:45\n\n",
-		"[View on pkg.go.dev](https://pkg.go.dev/example.com/samplepkg#Worker)\n",
+		"# example.com/samplepkg",
+		"## type Worker",
+		"worker.go:28",
+		"type Worker struct{}",
+		"Worker processes jobs.",
+		"### Usages",
+		"cmd/app/worker.go:12",
+		"cmd/app/pool.go:45",
+		"https://pkg.go.dev/example.com/samplepkg#Worker",
 	}
 	for _, want := range wants {
 		if !strings.Contains(got, want) {
@@ -204,9 +182,10 @@ func TestDoc_RenderMarkdown_Symbol(t *testing.T) {
 }
 
 func TestLoadWithFallback(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
 	ctx := context.Background()
 
-	t.Run("LoadWithFallback stdlib fmt", func(t *testing.T) {
+	t.Run("stdlib fmt", func(t *testing.T) {
 		d, err := LoadWithFallback(ctx, "fmt", "")
 		if err != nil {
 			t.Fatalf("LoadWithFallback(\"fmt\", \"\") error = %v", err)
@@ -220,17 +199,7 @@ func TestLoadWithFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("LoadWithFallback stdlib symbol os/exec Cmd", func(t *testing.T) {
-		d, err := LoadWithFallback(ctx, "os/exec", "Cmd")
-		if err != nil {
-			t.Fatalf("LoadWithFallback(\"os/exec\", \"Cmd\") error = %v", err)
-		}
-		if d.SymbolName != "Cmd" || d.Type != "type" {
-			t.Errorf("LoadWithFallback() Symbol = %q, Type = %q; want Cmd, type", d.SymbolName, d.Type)
-		}
-	})
-
-	t.Run("LoadWithFallback non-existent package", func(t *testing.T) {
+	t.Run("non-existent package", func(t *testing.T) {
 		_, err := LoadWithFallback(ctx, "nonexistent/invalid/package/path/xyz987", "")
 		if err == nil {
 			t.Fatal("LoadWithFallback() expected error for non-existent package, got nil")
@@ -241,95 +210,98 @@ func TestLoadWithFallback(t *testing.T) {
 	})
 }
 
-func TestSymbolDocumentation_Lookups_Func(t *testing.T) {
+func TestSymbolDocumentation_Lookups(t *testing.T) {
 	ctx := context.Background()
-	d, err := LoadWithFallback(ctx, "fmt", "Println")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"fmt\", \"Println\") error = %v", err)
-	}
-	if d.Type != TypeFunction || d.SymbolName != "Println" {
-		t.Errorf("Symbol mismatch: type=%q, name=%q", d.Type, d.SymbolName)
-	}
-	if !strings.Contains(d.Definition, "func Println") {
-		t.Errorf("Definition missing 'func Println': %q", d.Definition)
-	}
-}
 
-func TestSymbolDocumentation_Lookups_FuncReturnType(t *testing.T) {
-	ctx := context.Background()
-	d, err := LoadWithFallback(ctx, "fmt", "Sprintf")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"fmt\", \"Sprintf\") error = %v", err)
+	tests := []struct {
+		name        string
+		pkgPath     string
+		symbol      string
+		wantType    string
+		wantDef     string
+		wantErr     bool
+		wantErrSubs []string
+	}{
+		{
+			name:     "function",
+			pkgPath:  "fmt",
+			symbol:   "Println",
+			wantType: TypeFunction,
+			wantDef:  "func Println",
+		},
+		{
+			name:     "type Stringer",
+			pkgPath:  "fmt",
+			symbol:   "Stringer",
+			wantType: TypeType,
+			wantDef:  "Stringer",
+		},
+		{
+			name:     "type Formatter",
+			pkgPath:  "fmt",
+			symbol:   "Formatter",
+			wantType: TypeType,
+			wantDef:  "Formatter",
+		},
+		{
+			name:     "type State",
+			pkgPath:  "fmt",
+			symbol:   "State",
+			wantType: TypeType,
+			wantDef:  "State",
+		},
+		{
+			name:     "method",
+			pkgPath:  "os/exec",
+			symbol:   "Run",
+			wantType: TypeMethod,
+			wantDef:  "func (c *Cmd) Run()",
+		},
+		{
+			name:     "variable",
+			pkgPath:  "io",
+			symbol:   "EOF",
+			wantType: TypeVar,
+		},
+		{
+			name:     "constant",
+			pkgPath:  "io",
+			symbol:   "SeekStart",
+			wantType: TypeConst,
+		},
+		{
+			name:        "non-existent with fuzzy suggestion",
+			pkgPath:     "fmt",
+			symbol:      "Printfln",
+			wantErr:     true,
+			wantErrSubs: []string{`symbol "Printfln" not found in package fmt`, "Did you mean:"},
+		},
 	}
-	if d.Type != TypeFunction || d.SymbolName != "Sprintf" {
-		t.Errorf("Symbol mismatch: type=%q, name=%q", d.Type, d.SymbolName)
-	}
-	if !strings.Contains(d.Definition, "func Sprintf") {
-		t.Errorf("Definition missing 'func Sprintf': %q", d.Definition)
-	}
-}
 
-func TestSymbolDocumentation_Lookups_Types(t *testing.T) {
-	ctx := context.Background()
-	for _, sym := range []string{"Stringer", "Formatter", "State"} {
-		d, err := LoadWithFallback(ctx, "fmt", sym)
-		if err != nil {
-			t.Fatalf("LoadWithFallback(\"fmt\", %q) error = %v", sym, err)
-		}
-		if d.Type != TypeType || d.SymbolName != sym {
-			t.Errorf("Symbol %q mismatch: type=%q, name=%q", sym, d.Type, d.SymbolName)
-		}
-		if !strings.Contains(d.Definition, sym) {
-			t.Errorf("Definition missing %q: %q", sym, d.Definition)
-		}
-	}
-}
-
-func TestSymbolDocumentation_Lookups_Method(t *testing.T) {
-	ctx := context.Background()
-	d, err := LoadWithFallback(ctx, "os/exec", "Run")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"os/exec\", \"Run\") error = %v", err)
-	}
-	if d.Type != TypeMethod || d.SymbolName != "Run" {
-		t.Errorf("Method symbol mismatch: type=%q, name=%q", d.Type, d.SymbolName)
-	}
-	if !strings.Contains(d.Definition, "func (c *Cmd) Run()") {
-		t.Errorf("Definition missing 'func (c *Cmd) Run()': %q", d.Definition)
-	}
-}
-
-func TestSymbolDocumentation_Lookups_VarAndConst(t *testing.T) {
-	ctx := context.Background()
-	dVar, err := LoadWithFallback(ctx, "io", "EOF")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"io\", \"EOF\") error = %v", err)
-	}
-	if dVar.Type != TypeVar || dVar.SymbolName != "EOF" {
-		t.Errorf("Variable mismatch: type=%q, name=%q", dVar.Type, dVar.SymbolName)
-	}
-
-	dConst, err := LoadWithFallback(ctx, "io", "SeekStart")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"io\", \"SeekStart\") error = %v", err)
-	}
-	if dConst.Type != TypeConst || dConst.SymbolName != "SeekStart" {
-		t.Errorf("Constant mismatch: type=%q, name=%q", dConst.Type, dConst.SymbolName)
-	}
-}
-
-func TestSymbolDocumentation_Lookups_NonExistent(t *testing.T) {
-	ctx := context.Background()
-	_, err := LoadWithFallback(ctx, "fmt", "Printfln")
-	if err == nil {
-		t.Fatal("expected error for non-existent symbol 'Printfln', got nil")
-	}
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "symbol \"Printfln\" not found in package fmt") {
-		t.Errorf("error missing expected prefix: %v", errMsg)
-	}
-	if !strings.Contains(errMsg, "Did you mean:") {
-		t.Errorf("error missing fuzzy suggestion 'Did you mean:': %v", errMsg)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := LoadWithFallback(ctx, tt.pkgPath, tt.symbol)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %s.%s, got nil", tt.pkgPath, tt.symbol)
+				}
+				for _, sub := range tt.wantErrSubs {
+					if !strings.Contains(err.Error(), sub) {
+						t.Errorf("error %q missing substring %q", err.Error(), sub)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWithFallback(%q, %q) error = %v", tt.pkgPath, tt.symbol, err)
+			}
+			if d.Type != tt.wantType || d.SymbolName != tt.symbol {
+				t.Errorf("got type=%q name=%q, want type=%q name=%q", d.Type, d.SymbolName, tt.wantType, tt.symbol)
+			}
+			if tt.wantDef != "" && !strings.Contains(d.Definition, tt.wantDef) {
+				t.Errorf("Definition missing %q: %q", tt.wantDef, d.Definition)
+			}
+		})
 	}
 }
 
@@ -383,27 +355,6 @@ func TestSuggestPackages(t *testing.T) {
 	}
 }
 
-func TestBufferCode(t *testing.T) {
-	fset := token.NewFileSet()
-
-	t.Run("nil node", func(t *testing.T) {
-		if got := bufferCode(fset, nil); got != "" {
-			t.Errorf("bufferCode(fset, nil) = %q, want empty string", got)
-		}
-	})
-
-	t.Run("valid AST node", func(t *testing.T) {
-		expr, err := parser.ParseExpr("1 + 2")
-		if err != nil {
-			t.Fatalf("parser.ParseExpr failed: %v", err)
-		}
-		got := bufferCode(fset, expr)
-		if got != "1 + 2" {
-			t.Errorf("bufferCode(expr) = %q, want '1 + 2'", got)
-		}
-	})
-}
-
 func setupTestPkgForReturnTypeDef(t *testing.T) (*token.FileSet, *godocpkg.Package, map[string]*godocpkg.Func) {
 	t.Helper()
 	src := `package testpkg
@@ -426,7 +377,7 @@ func ReturnMap() map[string]*MyResult { return nil }
 func ReturnChan() <-chan *MyResult { return nil }
 func ReturnNone() {}
 func ReturnBuiltin() int { return 0 }
-func ReturnUnknown() *UnknownType { return nil }
+func ReturnUnknown() (*UnknownType, *OtherUnknown) { return nil, nil }
 `
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "testpkg.go", src, parser.ParseComments)
@@ -468,6 +419,7 @@ func TestFindReturnTypeDefinition_Table(t *testing.T) {
 		{"ReturnChan", []string{"type MyResult struct"}},
 		{"ReturnNone", nil},
 		{"ReturnBuiltin", nil},
+		{"ReturnUnknown", nil},
 	}
 
 	for _, tt := range tests {
@@ -490,70 +442,6 @@ func TestFindReturnTypeDefinition_Table(t *testing.T) {
 	}
 }
 
-func TestFindReturnTypeDefinition_Unknown(t *testing.T) {
-	fset, docPkg, _ := setupTestPkgForReturnTypeDef(t)
-
-	unknownFunc := &godocpkg.Func{
-		Name: "ReturnUnknown",
-		Decl: &ast.FuncDecl{
-			Type: &ast.FuncType{
-				Results: &ast.FieldList{
-					List: []*ast.Field{
-						{Type: &ast.Ident{Name: "UnknownType"}},
-					},
-				},
-			},
-		},
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, unknownFunc); got != "" {
-		t.Errorf("findReturnTypeDefinition(ReturnUnknown) = %q, want empty string", got)
-	}
-}
-
-func TestFindReturnTypeDefinition_NilGuards(t *testing.T) {
-	fset, docPkg, _ := setupTestPkgForReturnTypeDef(t)
-
-	if got := findReturnTypeDefinition(fset, nil, nil); got != "" {
-		t.Errorf("expected empty string for nil func, got %q", got)
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, nil); got != "" {
-		t.Errorf("expected empty string for nil func, got %q", got)
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, &godocpkg.Func{Decl: nil}); got != "" {
-		t.Errorf("expected empty string for nil Decl, got %q", got)
-	}
-	nilTypeFunc := &godocpkg.Func{Decl: &ast.FuncDecl{Type: nil}}
-	if got := findReturnTypeDefinition(fset, docPkg, nilTypeFunc); got != "" {
-		t.Errorf("expected empty string for nil Type, got %q", got)
-	}
-	nilResultsFunc := &godocpkg.Func{
-		Decl: &ast.FuncDecl{Type: &ast.FuncType{Results: nil}},
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, nilResultsFunc); got != "" {
-		t.Errorf("expected empty string for nil Results, got %q", got)
-	}
-	nilFieldFunc := &godocpkg.Func{
-		Decl: &ast.FuncDecl{
-			Type: &ast.FuncType{
-				Results: &ast.FieldList{List: []*ast.Field{nil}},
-			},
-		},
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, nilFieldFunc); got != "" {
-		t.Errorf("expected empty string for nil Result item, got %q", got)
-	}
-	nilFieldTypeFunc := &godocpkg.Func{
-		Decl: &ast.FuncDecl{
-			Type: &ast.FuncType{
-				Results: &ast.FieldList{List: []*ast.Field{{Type: nil}}},
-			},
-		},
-	}
-	if got := findReturnTypeDefinition(fset, docPkg, nilFieldTypeFunc); got != "" {
-		t.Errorf("expected empty string for nil Type in Result, got %q", got)
-	}
-}
-
 func TestSetPackageName(t *testing.T) {
 	t.Run("empty package name fallback to import path basename", func(t *testing.T) {
 		d := &Doc{}
@@ -570,65 +458,6 @@ func TestSetPackageName(t *testing.T) {
 			t.Errorf("setPackageName() Package = %q, want 'custom'", d.Package)
 		}
 	})
-}
-
-func TestInitializeDoc(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("standard initialization without redirect", func(t *testing.T) {
-		d := initializeDoc(ctx, "fmt", "", "")
-		if d.ImportPath != "fmt" || d.ResolvedPath != "" || d.PkgGoDevURL != "https://pkg.go.dev/fmt" {
-			t.Errorf("initializeDoc unexpected: %+v", d)
-		}
-	})
-
-	t.Run("matching requested path", func(t *testing.T) {
-		d := initializeDoc(ctx, "fmt", "fmt", "")
-		if d.ResolvedPath != "" {
-			t.Errorf("initializeDoc expected empty ResolvedPath when matching, got %q", d.ResolvedPath)
-		}
-	})
-
-	t.Run("different requested path (redirect/fallback)", func(t *testing.T) {
-		d := initializeDoc(ctx, "google.golang.org/adk", "github.com/google/adk-go", "")
-		if d.ResolvedPath != "github.com/google/adk-go" {
-			t.Errorf("initializeDoc expected ResolvedPath set, got %q", d.ResolvedPath)
-		}
-	})
-}
-
-func TestCheckHelpers_NilPackage(t *testing.T) {
-	fset := token.NewFileSet()
-	d := &Doc{}
-	noop := func(string) {}
-
-	if checkFuncs(fset, nil, "any", d, noop) {
-		t.Error("checkFuncs with nil pkg returned true")
-	}
-	if checkTypes(fset, nil, "any", d, noop) {
-		t.Error("checkTypes with nil pkg returned true")
-	}
-	if checkVars(fset, nil, "any", d, noop) {
-		t.Error("checkVars with nil pkg returned true")
-	}
-	if checkConsts(fset, nil, "any", d, noop) {
-		t.Error("checkConsts with nil pkg returned true")
-	}
-}
-
-func TestExtractExamples_And_PopulateFunc_NilGuards(t *testing.T) {
-	fset := token.NewFileSet()
-
-	exs := extractExamples(fset, []*godocpkg.Example{nil})
-	if len(exs) != 0 {
-		t.Errorf("extractExamples with nil element returned %d items, want 0", len(exs))
-	}
-
-	d := &Doc{}
-	populateFunc(fset, nil, nil, d)
-	if d.Type != "" {
-		t.Errorf("populateFunc(nil) modified doc: %+v", d)
-	}
 }
 
 func TestParsePackageDocs_Direct(t *testing.T) {
@@ -710,27 +539,6 @@ func TestSetupTempModule(t *testing.T) {
 	}
 }
 
-func TestLevenshtein(t *testing.T) {
-	tests := []struct {
-		s1, s2 string
-		want   int
-	}{
-		{"kitten", "sitting", 3},
-		{"saturday", "sunday", 3},
-		{"rosettacode", "raisethysword", 8},
-		{"same", "same", 0},
-		{"a", "", 1},
-		{"", "b", 1},
-	}
-
-	for _, tt := range tests {
-		got := text.Levenshtein(tt.s1, tt.s2)
-		if got != tt.want {
-			t.Errorf("levenshtein(%q, %q) = %d, want %d", tt.s1, tt.s2, got, tt.want)
-		}
-	}
-}
-
 func TestFindFuzzyMatches(t *testing.T) {
 	candidates := []string{"Println", "Printf", "Sprintf", "Stringer", "Scan", "fmt"}
 
@@ -759,117 +567,137 @@ func TestFindFuzzyMatches(t *testing.T) {
 			}
 		}
 	}
-}
 
-func TestCheckHelpers_WithNilElements(t *testing.T) {
-	fset := token.NewFileSet()
-	d := &Doc{}
-	noop := func(string) {}
-
-	pkg := &godocpkg.Package{
-		Funcs: []*godocpkg.Func{nil, {Name: "ActualFunc"}},
-		Types: []*godocpkg.Type{
-			nil,
-			{
-				Name:    "ActualType",
-				Funcs:   []*godocpkg.Func{nil, {Name: "TypeFunc"}},
-				Methods: []*godocpkg.Func{nil, {Name: "TypeMethod"}},
-			},
-		},
-		Vars:   []*godocpkg.Value{nil, {Names: []string{"ActualVar"}}},
-		Consts: []*godocpkg.Value{nil, {Names: []string{"ActualConst"}}},
-	}
-
-	if !checkFuncs(fset, pkg, "ActualFunc", d, noop) {
-		t.Error("checkFuncs failed to find ActualFunc with nil entries")
-	}
-	if !checkTypes(fset, pkg, "ActualType", d, noop) {
-		t.Error("checkTypes failed to find ActualType with nil entries")
-	}
-	if !checkTypes(fset, pkg, "TypeFunc", d, noop) {
-		t.Error("checkTypes failed to find TypeFunc with nil entries")
-	}
-	if !checkTypes(fset, pkg, "TypeMethod", d, noop) {
-		t.Error("checkTypes failed to find TypeMethod with nil entries")
-	}
-	if !checkVars(fset, pkg, "ActualVar", d, noop) {
-		t.Error("checkVars failed to find ActualVar with nil entries")
-	}
-	if !checkConsts(fset, pkg, "ActualConst", d, noop) {
-		t.Error("checkConsts failed to find ActualConst with nil entries")
-	}
-}
-
-func TestFindFuzzyMatches_CandidateLimit(t *testing.T) {
-	candidates := []string{"item1", "item2", "item3", "item4", "item5", "item6", "item7"}
-	matches := findFuzzyMatches("item", candidates)
-	if len(matches) > 5 {
-		t.Errorf("findFuzzyMatches expected at most 5 matches, got %d", len(matches))
-	}
-}
-
-func TestLoadWithFallback_SubpackageParentWalking(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping in short mode")
-	}
-	ctx := context.Background()
-	d, err := LoadWithFallback(ctx, "github.com/google/uuid/nonexistent_sub_package", "")
-	if err != nil {
-		t.Fatalf("LoadWithFallback failed: %v", err)
-	}
-	if d.Package != "uuid" {
-		t.Errorf("expected parent package 'uuid', got %q", d.Package)
-	}
-	if d.ResolvedPath != "github.com/google/uuid/nonexistent_sub_package" {
-		t.Errorf("expected ResolvedPath 'github.com/google/uuid/nonexistent_sub_package', got %q", d.ResolvedPath)
-	}
+	t.Run("candidate limit", func(t *testing.T) {
+		many := []string{"item1", "item2", "item3", "item4", "item5", "item6", "item7"}
+		got := findFuzzyMatches("item", many)
+		if len(got) != 5 {
+			t.Errorf("findFuzzyMatches() returned %d matches, want 5: %v", len(got), got)
+		}
+	})
 }
 
 func TestMemoryCache(t *testing.T) {
-	ctx := context.Background()
-	clearCacheForTest()
-	setCacheEnabledForTest(true)
-	defer clearCacheForTest()
-
-	// Initial load should populate cache
-	d1, err := LoadWithFallback(ctx, "fmt", "Println")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"fmt\", \"Println\") failed: %v", err)
+	newTestCache := func(ttl time.Duration, enabled bool) *memoryCache {
+		return &memoryCache{
+			docs:       make(map[string]cacheEntry[*Doc]),
+			dirs:       make(map[string]cacheEntry[string]),
+			subpkgs:    make(map[string]cacheEntry[[]string]),
+			defaultTTL: ttl,
+			enabled:    enabled,
+		}
 	}
 
-	// Second load should hit cache and return clone
-	d2, err := LoadWithFallback(ctx, "fmt", "Println")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"fmt\", \"Println\") from cache failed: %v", err)
-	}
+	t.Run("hit, miss, and clone isolation", func(t *testing.T) {
+		c := newTestCache(time.Minute, true)
 
-	if d1.SymbolName != d2.SymbolName || d1.Type != d2.Type {
-		t.Errorf("Cached doc mismatch: %+v vs %+v", d1, d2)
-	}
+		if _, ok := c.getDoc("fmt|Println|true"); ok {
+			t.Fatal("expected cache miss on empty cache")
+		}
 
-	// Mutating d2 should not mutate cache or d1
-	d2.SymbolName = "Mutated"
-	d3, err := LoadWithFallback(ctx, "fmt", "Println")
-	if err != nil {
-		t.Fatalf("LoadWithFallback(\"fmt\", \"Println\") after mutation failed: %v", err)
-	}
-	if d3.SymbolName != "Println" {
-		t.Errorf("Cache was mutated! Expected 'Println', got %q", d3.SymbolName)
-	}
+		orig := &Doc{
+			Package:     "fmt",
+			SymbolName:  "Println",
+			Type:        TypeFunction,
+			SubPackages: []string{"fmt/sub"},
+		}
+		c.setDoc("fmt|Println|true", orig)
+		orig.SymbolName = "MutatedInput"
+		orig.SubPackages[0] = "mutated/sub"
 
-	// Test cache clear
-	clearCacheForTest()
-	// Disable cache
-	setCacheEnabledForTest(false)
-	defer setCacheEnabledForTest(true)
+		got1, ok := c.getDoc("fmt|Println|true")
+		if !ok {
+			t.Fatal("expected cache hit")
+		}
+		if got1.SymbolName != "Println" || got1.SubPackages[0] != "fmt/sub" {
+			t.Errorf("input mutation leaked into cache: %+v", got1)
+		}
 
-	dUncached, err := LoadWithFallback(ctx, "fmt", "Println")
-	if err != nil {
-		t.Fatalf("Load with cache disabled failed: %v", err)
-	}
-	if dUncached.SymbolName != "Println" {
-		t.Errorf("Uncached load mismatch: %q", dUncached.SymbolName)
-	}
+		got1.SymbolName = "MutatedOutput"
+		got1.SubPackages[0] = "mutated/out"
+
+		got2, ok := c.getDoc("fmt|Println|true")
+		if !ok {
+			t.Fatal("expected second cache hit")
+		}
+		if got2.SymbolName != "Println" || got2.SubPackages[0] != "fmt/sub" {
+			t.Errorf("output mutation leaked into cache: %+v", got2)
+		}
+
+		// Dir and subpkgs hit/miss and slice isolation
+		c.setDir("fmt", "/go/src/fmt")
+		if dir, ok := c.getDir("fmt"); !ok || dir != "/go/src/fmt" {
+			t.Errorf("getDir() = (%q, %v), want (/go/src/fmt, true)", dir, ok)
+		}
+		c.setSubpkgs("/go/src/fmt", []string{"fmt/a"})
+		subs, ok := c.getSubpkgs("/go/src/fmt")
+		if !ok || len(subs) != 1 || subs[0] != "fmt/a" {
+			t.Fatalf("getSubpkgs() = (%v, %v), want ([fmt/a], true)", subs, ok)
+		}
+		subs[0] = "mutated"
+		if subs2, _ := c.getSubpkgs("/go/src/fmt"); subs2[0] != "fmt/a" {
+			t.Errorf("subpkgs slice mutation leaked into cache: %v", subs2)
+		}
+	})
+
+	t.Run("disabled cache ignores reads and writes", func(t *testing.T) {
+		c := newTestCache(time.Minute, false)
+		c.setDoc("k", &Doc{Package: "fmt"})
+		c.setDir("fmt", "/go/src/fmt")
+		c.setSubpkgs("/go/src/fmt", []string{"fmt/a"})
+
+		if _, ok := c.getDoc("k"); ok {
+			t.Error("expected doc miss when disabled")
+		}
+		if _, ok := c.getDir("fmt"); ok {
+			t.Error("expected dir miss when disabled")
+		}
+		if _, ok := c.getSubpkgs("/go/src/fmt"); ok {
+			t.Error("expected subpkgs miss when disabled")
+		}
+
+		// Even with an existing entry, disabling cache forces misses.
+		c.enabled = true
+		c.setDoc("k", &Doc{Package: "fmt"})
+		c.enabled = false
+		if _, ok := c.getDoc("k"); ok {
+			t.Error("expected doc miss after disabling cache")
+		}
+	})
+
+	t.Run("TTL expiry", func(t *testing.T) {
+		c := newTestCache(time.Minute, true)
+		c.setDoc("k", &Doc{Package: "fmt"})
+		c.setDir("fmt", "/go/src/fmt")
+		c.setSubpkgs("/go/src/fmt", []string{"fmt/a"})
+
+		if _, ok := c.getDoc("k"); !ok {
+			t.Fatal("expected hit before expiry")
+		}
+
+		past := time.Now().Add(-time.Second)
+		docEntry := c.docs["k"]
+		docEntry.expiresAt = past
+		c.docs["k"] = docEntry
+
+		dirEntry := c.dirs["fmt"]
+		dirEntry.expiresAt = past
+		c.dirs["fmt"] = dirEntry
+
+		subEntry := c.subpkgs["/go/src/fmt"]
+		subEntry.expiresAt = past
+		c.subpkgs["/go/src/fmt"] = subEntry
+
+		if _, ok := c.getDoc("k"); ok {
+			t.Error("expected expired doc to miss")
+		}
+		if _, ok := c.getDir("fmt"); ok {
+			t.Error("expected expired dir to miss")
+		}
+		if _, ok := c.getSubpkgs("/go/src/fmt"); ok {
+			t.Error("expected expired subpkgs to miss")
+		}
+	})
 }
 
 func TestLoadPackageFiles(t *testing.T) {

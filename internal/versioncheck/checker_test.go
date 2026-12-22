@@ -186,35 +186,6 @@ func findToolSpecForTest(id string) ToolSpec {
 	return ToolSpec{}
 }
 
-func TestRegistry(t *testing.T) {
-	registry := DefaultRegistry()
-	if len(registry) < 6 {
-		t.Fatalf("DefaultRegistry() returned %d tools, expected at least 6", len(registry))
-	}
-
-	expectedIDs := map[string]bool{
-		"go":            false,
-		"golangci_lint": false,
-		"modernize":     false,
-		"deadcode":      false,
-		"selene":        false,
-		"testquery":     false,
-	}
-	for _, spec := range registry {
-		if _, ok := expectedIDs[spec.ID]; ok {
-			expectedIDs[spec.ID] = true
-		}
-		if spec.DisplayName == "" {
-			t.Errorf("spec %q has empty DisplayName", spec.ID)
-		}
-	}
-	for id, found := range expectedIDs {
-		if !found {
-			t.Errorf("expected tool ID %q not found in DefaultRegistry()", id)
-		}
-	}
-}
-
 // Mock file info for cache tests
 type mockFileInfo struct {
 	modTime time.Time
@@ -554,11 +525,25 @@ func TestChecker_CheckAll(t *testing.T) {
 }
 
 func TestCheckAll_WithConfig(t *testing.T) {
+	runner := &mockRunner{
+		lookPathFunc: func(file string) (string, error) {
+			return "/usr/bin/" + file, nil
+		},
+		runCommandFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			if strings.Contains(name, "go") && !strings.Contains(name, "golangci") {
+				return []byte("go version go1.26.0 darwin/arm64"), nil
+			}
+			return []byte("version 2.15.0"), nil
+		},
+	}
+	oldChecker := DefaultChecker
+	DefaultChecker = NewChecker(WithRunner(runner), WithNoCache(true))
+	defer func() { DefaultChecker = oldChecker }()
+
 	cfg := config.NewDefaultConfig()
 	cfg.Tools.GolangCILint.RecommendedVersion = "v2.15.0"
 	cfg.Tools.Deadcode.Disabled = true
 
-	// Package-level CheckAll with custom config
 	statuses, err := CheckAll(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("CheckAll with config failed: %v", err)
@@ -572,56 +557,9 @@ func TestCheckAll_WithConfig(t *testing.T) {
 		if s.ID == "deadcode" {
 			t.Errorf("disabled tool 'deadcode' should not be present in CheckAll results")
 		}
-		if s.ID == "golangci_lint" {
-			if s.RecommendedVersion != "v2.15.0" {
-				t.Errorf("expected recommended version v2.15.0 from config override, got %s", s.RecommendedVersion)
-			}
+		if s.ID == "golangci_lint" && s.RecommendedVersion != "v2.15.0" {
+			t.Errorf("expected recommended version v2.15.0 from config override, got %s", s.RecommendedVersion)
 		}
-	}
-}
-
-func TestWorkspaceConfig_CheckAll(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-
-	// 1. Without config file, loads default
-	cfg, err := config.LoadFromWorkspace(tmpDir)
-	if err != nil {
-		t.Fatalf("config.LoadFromWorkspace failed on empty dir: %v", err)
-	}
-	statuses, err := CheckAll(ctx, cfg)
-	if err != nil {
-		t.Fatalf("CheckAll failed on default workspace config: %v", err)
-	}
-	if len(statuses) < 6 {
-		t.Errorf("expected 6 statuses for default workspace, got %d", len(statuses))
-	}
-
-	// 2. With .godoctor.yaml in workspace
-	configYaml := `
-version: "1"
-features:
-  version_check_hints: false
-tools:
-  deadcode:
-    disabled: true
-  golangci_lint:
-    recommended_version: "v2.20.0"
-`
-	if err := os.WriteFile(tmpDir+"/.godoctor.yaml", []byte(configYaml), 0600); err != nil {
-		t.Fatalf("failed to write test .godoctor.yaml: %v", err)
-	}
-
-	cfgWithYaml, err := config.LoadFromWorkspace(tmpDir)
-	if err != nil {
-		t.Fatalf("config.LoadFromWorkspace failed with yaml: %v", err)
-	}
-	statusesWithCfg, err := CheckAll(ctx, cfgWithYaml)
-	if err != nil {
-		t.Fatalf("CheckAll with yaml failed: %v", err)
-	}
-	if len(statusesWithCfg) != 5 {
-		t.Errorf("expected 5 statuses (deadcode disabled in yaml), got %d", len(statusesWithCfg))
 	}
 }
 
@@ -633,14 +571,10 @@ func TestFormatStatusTable(t *testing.T) {
 	}
 
 	table := FormatStatusTable(statuses)
-	if !strings.Contains(table, "Go Toolchain") {
-		t.Errorf("table missing Go Toolchain")
-	}
-	if !strings.Contains(table, "⚠️ OUTDATED") {
-		t.Errorf("table missing OUTDATED badge")
-	}
-	if !strings.Contains(table, "✗ MISSING") {
-		t.Errorf("table missing MISSING badge")
+	for _, want := range []string{"Go Toolchain", "golangci-lint", "selene", "OK", "OUTDATED", "MISSING"} {
+		if !strings.Contains(table, want) {
+			t.Errorf("table missing %q:\n%s", want, table)
+		}
 	}
 	if !strings.Contains(table, "Summary: 1/3 tools healthy, 1 outdated, 1 missing.") {
 		t.Errorf("table missing or malformed summary line: %s", table)

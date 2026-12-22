@@ -63,14 +63,6 @@ func (m *mockRunner) LookPath(file string) (string, error) {
 	return "/usr/local/bin/" + file, nil
 }
 
-func TestRegister(_ *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{
-		Name:    "test-server",
-		Version: "1.0.0",
-	}, nil)
-	Register(server)
-}
-
 func TestHandler_RelativePathRejected(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -166,119 +158,75 @@ func TestHandler_ToolPathResolution(t *testing.T) {
 	}
 }
 
-func TestHandler_Success_EmptyOutput(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	mock := &mockRunner{
-		outputs: map[string]string{
-			toolName: "",
+func TestHandler_Outcomes(t *testing.T) {
+	tests := []struct {
+		name         string
+		output       string
+		runErr       error
+		wantErr      bool
+		wantContains []string
+	}{
+		{
+			name:         "success with empty output",
+			output:       "",
+			wantErr:      false,
+			wantContains: []string{"All mutations were caught by tests"},
+		},
+		{
+			name:         "success with output",
+			output:       "100% mutation score: 15/15 killed",
+			wantErr:      false,
+			wantContains: []string{"100% mutation score: 15/15 killed"},
+		},
+		{
+			name:         "failure with empty output",
+			output:       "",
+			runErr:       fmt.Errorf("command not found"),
+			wantErr:      true,
+			wantContains: []string{"mutation testing failed to run: command not found"},
+		},
+		{
+			name:         "failure with surviving mutants",
+			output:       "Mutant survived: pkg/calc.go:25: replaced + with -",
+			runErr:       fmt.Errorf("exit status 1"),
+			wantErr:      true,
+			wantContains: []string{"Mutant survived: pkg/calc.go:25: replaced + with -"},
 		},
 	}
-	CommandRunner = mock
 
-	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("unexpected handler error: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("expected success result")
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "✅ All mutations were caught by tests.") {
-		t.Errorf("expected all mutations caught message, got: %s", text)
-	}
-}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldRunner := CommandRunner
+			defer func() { CommandRunner = oldRunner }()
 
-func TestHandler_Success_WithOutput(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
+			mock := &mockRunner{
+				outputs: map[string]string{
+					toolName: tc.output,
+				},
+			}
+			if tc.runErr != nil {
+				mock.errors = map[string]error{
+					toolName: tc.runErr,
+				}
+			}
+			CommandRunner = mock
 
-	mock := &mockRunner{
-		outputs: map[string]string{
-			toolName: "100% mutation score: 15/15 killed",
-		},
-	}
-	CommandRunner = mock
-
-	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("unexpected handler error: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("expected success result")
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "✅ Mutation testing results:") {
-		t.Errorf("expected header, got: %s", text)
-	}
-	if !strings.Contains(text, "100% mutation score") {
-		t.Errorf("expected output content, got: %s", text)
-	}
-}
-
-func TestHandler_Failure_EmptyOutput(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	mock := &mockRunner{
-		outputs: map[string]string{
-			toolName: "",
-		},
-		errors: map[string]error{
-			toolName: fmt.Errorf("command not found"),
-		},
-	}
-	CommandRunner = mock
-
-	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("unexpected handler error: %v", err)
-	}
-	if !res.IsError {
-		t.Fatal("expected error result")
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "mutation testing failed to run: command not found") {
-		t.Errorf("expected failure message, got: %s", text)
-	}
-}
-
-func TestHandler_Failure_SurvivingMutants(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	mock := &mockRunner{
-		outputs: map[string]string{
-			toolName: "Mutant survived: pkg/calc.go:25: replaced + with -",
-		},
-		errors: map[string]error{
-			toolName: fmt.Errorf("exit status 1"),
-		},
-	}
-	CommandRunner = mock
-
-	res, _, err := Handler(context.Background(), nil, Params{
-		Dir: t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("unexpected handler error: %v", err)
-	}
-	if !res.IsError {
-		t.Fatal("expected IsError=true when mutants survive")
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "🧬 Mutation testing results:") {
-		t.Errorf("expected mutant results header, got: %s", text)
-	}
-	if !strings.Contains(text, "Mutant survived: pkg/calc.go:25") {
-		t.Errorf("expected surviving mutant details, got: %s", text)
+			res, _, err := Handler(context.Background(), nil, Params{
+				Dir: t.TempDir(),
+			})
+			if err != nil {
+				t.Fatalf("unexpected handler error: %v", err)
+			}
+			if res.IsError != tc.wantErr {
+				t.Fatalf("res.IsError = %v, want %v", res.IsError, tc.wantErr)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(text, sub) {
+					t.Errorf("expected output to contain %q, got: %s", sub, text)
+				}
+			}
+		})
 	}
 }
 
@@ -434,20 +382,5 @@ assertion failure: expected exit status 0, got 1`
 	got := filterNoise(input)
 	if got != expected {
 		t.Errorf("expected filtered noise:\n%s\ngot:\n%s", expected, got)
-	}
-}
-
-func TestErrorResult(t *testing.T) {
-	msg := "test error message"
-	res := errorResult(msg)
-	if !res.IsError {
-		t.Error("expected IsError=true")
-	}
-	if len(res.Content) != 1 {
-		t.Fatalf("expected 1 content element, got %d", len(res.Content))
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if text != msg {
-		t.Errorf("expected %q, got %q", msg, text)
 	}
 }

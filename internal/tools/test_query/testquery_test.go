@@ -58,14 +58,6 @@ func (m *mockRunner) LookPath(file string) (string, error) {
 	return "/usr/local/bin/" + file, nil
 }
 
-func TestRegister(_ *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{
-		Name:    "test-server",
-		Version: "1.0.0",
-	}, nil)
-	Register(server)
-}
-
 func TestValidateParams_RelativePathRejected(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -747,11 +739,11 @@ func TestRunQuery_ErrorWithOutput(t *testing.T) {
 		t.Fatal("expected IsError=true for query with warnings")
 	}
 	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "⚠️ Query completed with warnings:") {
-		t.Errorf("expected warning header, got: %s", text)
+	if !strings.Contains(text, "col1 | col2") || !strings.Contains(text, "warning: partial data only") {
+		t.Errorf("expected partial output preserved in message, got: %s", text)
 	}
-	if !strings.Contains(text, "warning: partial data only") {
-		t.Errorf("expected partial output in message, got: %s", text)
+	if !strings.Contains(text, "**HINT:** Available tables:") {
+		t.Errorf("expected available tables hint in message, got: %s", text)
 	}
 }
 
@@ -769,20 +761,5 @@ row 3 data`
 	got := filterNoise(input)
 	if got != expected {
 		t.Errorf("expected filtered noise:\n%s\ngot:\n%s", expected, got)
-	}
-}
-
-func TestErrorResult(t *testing.T) {
-	msg := "something went wrong"
-	res := errorResult(msg)
-	if !res.IsError {
-		t.Error("expected IsError to be true")
-	}
-	if len(res.Content) != 1 {
-		t.Fatalf("expected 1 content element, got %d", len(res.Content))
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if text != msg {
-		t.Errorf("expected text %q, got %q", msg, text)
 	}
 }

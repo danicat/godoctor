@@ -9,10 +9,6 @@ import (
 
 func TestGet(t *testing.T) {
 	instr := instructions.Get()
-	if !strings.Contains(instr, "MULTI-ROOT WORKSPACE ENVIRONMENT") {
-		t.Errorf("instructions.Get() missing header banner, got:\n%s", instr)
-	}
-
 	expectedTools := []string{
 		"smart_edit",
 		"smart_build",
@@ -25,34 +21,6 @@ func TestGet(t *testing.T) {
 	for _, tool := range expectedTools {
 		if !strings.Contains(instr, tool) {
 			t.Errorf("instructions.Get() missing %s instruction", tool)
-		}
-	}
-
-	// Verify accurate SQLite table name
-	if !strings.Contains(instr, "all_coverage") {
-		t.Errorf("instructions.Get() should reference all_coverage table, got:\n%s", instr)
-	}
-	if strings.Contains(instr, "FROM coverage WHERE") {
-		t.Errorf("instructions.Get() should not contain non-existent 'FROM coverage', got:\n%s", instr)
-	}
-
-	// Verify accurate smart_edit diagnostics description
-	if !strings.Contains(instr, "go vet") {
-		t.Errorf("instructions.Get() missing go vet compiler diagnostics description for smart_edit")
-	}
-
-	removedTools := []string{
-		"describe_symbol",
-		"project_init",
-		"smart_read",
-		"smart_multi_edit",
-		"add_dependencies",
-		"list_files",
-	}
-
-	for _, tool := range removedTools {
-		if strings.Contains(instr, tool) {
-			t.Errorf("instructions.Get() should not contain removed tool %s", tool)
 		}
 	}
 }

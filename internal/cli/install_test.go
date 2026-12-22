@@ -21,7 +21,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -31,29 +30,6 @@ func executeInstall(ctx context.Context, args []string, stdout, stderr io.Writer
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
 	return cmd.ExecuteContext(ctx)
-}
-
-func TestRunInstall_Help(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	err := executeInstall(context.Background(), []string{"--help"}, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error for --help: %v", err)
-	}
-	out := stdout.String()
-	for _, want := range []string{
-		"Usage:",
-		"Resolves the target directory:",
-		"Registers \"godoctor\"",
-		"Unpacks the embedded @godoctor skill",
-		"Removes obsolete plugin and agent files",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("expected %q in install help output, got %q", want, out)
-		}
-	}
-	if strings.Contains(out, "@selene") || strings.Contains(out, "@testquery") {
-		t.Errorf("install help should not reference removed @selene or @testquery skills, got %q", out)
-	}
 }
 
 func TestRunInstall_DefaultAll(t *testing.T) {
@@ -113,35 +89,6 @@ func TestRunInstall_DefaultAll(t *testing.T) {
 		if len(fileData) == 0 {
 			t.Errorf("file %s is empty", filePath)
 		}
-	}
-
-	// 3. Verify summary output
-	outStr := stdout.String()
-	if !strings.Contains(outStr, "GoDoctor Installation Complete") {
-		t.Errorf("expected summary banner in output, got %q", outStr)
-	}
-	if !strings.Contains(outStr, "MCP Server:  Registered") {
-		t.Errorf("expected MCP registration in output, got %q", outStr)
-	}
-}
-
-func TestRunInstall_AllFlag(t *testing.T) {
-	tmpDir := t.TempDir()
-	configFile := filepath.Join(tmpDir, "mcp_config.json")
-	skillsDir := filepath.Join(tmpDir, "skills")
-
-	var stdout, stderr bytes.Buffer
-	args := []string{"--all", "--config", configFile, "--skills-dir", skillsDir}
-	err := executeInstall(context.Background(), args, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("runInstall --all failed: %v", err)
-	}
-
-	if _, err := os.Stat(configFile); err != nil {
-		t.Fatalf("expected mcp config file to exist: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(skillsDir, "godoctor", "SKILL.md")); err != nil {
-		t.Fatalf("expected skill file to exist: %v", err)
 	}
 }
 

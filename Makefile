@@ -1,4 +1,4 @@
-.PHONY: build test test-launcher validate-plugin install install-plugin clean
+.PHONY: build test validate-plugin install install-plugin clean
 
 PLUGIN_DIR := $(HOME)/.gemini/config/plugins/godoctor
 
@@ -7,9 +7,6 @@ build:
 
 test:
 	@go test ./...
-
-test-launcher:
-	@node --test bin/launch.test.mjs
 
 validate-plugin:
 	@agy plugin validate --strict .

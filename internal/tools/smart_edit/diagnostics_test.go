@@ -113,9 +113,8 @@ func TestExtractASTSymbols_MultipleFiles(t *testing.T) {
 }
 
 func TestExtractASTSymbols_EdgeCases(t *testing.T) {
-	tmpDir := t.TempDir()
-
 	t.Run("empty directory", func(t *testing.T) {
+		tmpDir := t.TempDir()
 		dummyPath := filepath.Join(tmpDir, "dummy.go")
 		symbols := extractASTSymbols(dummyPath)
 		if len(symbols) != 0 {
@@ -132,15 +131,20 @@ func TestExtractASTSymbols_EdgeCases(t *testing.T) {
 	})
 
 	t.Run("syntax errors handled gracefully", func(t *testing.T) {
+		tmpDir := t.TempDir()
 		brokenCode := "package broken\n\nfunc BrokenFunc( {\ninvalid syntax\n"
 		brokenPath := filepath.Join(tmpDir, "broken.go")
 		if err := os.WriteFile(brokenPath, []byte(brokenCode), 0600); err != nil {
 			t.Fatalf("failed to write broken.go: %v", err)
 		}
-		_ = extractASTSymbols(brokenPath)
+		symbols := extractASTSymbols(brokenPath)
+		if len(symbols) != 0 {
+			t.Errorf("expected empty symbols for broken syntax, got %v", symbols)
+		}
 	})
 
 	t.Run("non Go files only", func(t *testing.T) {
+		tmpDir := t.TempDir()
 		txtPath := filepath.Join(tmpDir, "notes.txt")
 		if err := os.WriteFile(txtPath, []byte("some text"), 0600); err != nil {
 			t.Fatalf("failed to write notes.txt: %v", err)

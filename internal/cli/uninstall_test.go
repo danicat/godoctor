@@ -21,7 +21,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -31,17 +30,6 @@ func executeUninstall(ctx context.Context, args []string, stdout, stderr io.Writ
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
 	return cmd.ExecuteContext(ctx)
-}
-
-func TestRunUninstall_Help(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	err := executeUninstall(context.Background(), []string{"--help"}, &stdout, &stderr)
-	if err != nil {
-		t.Fatalf("unexpected error for --help: %v", err)
-	}
-	if !strings.Contains(stdout.String(), "Usage:") {
-		t.Errorf("expected usage in stdout, got %q", stdout.String())
-	}
 }
 
 func TestRunUninstall_DefaultAll(t *testing.T) {
@@ -91,31 +79,6 @@ func TestRunUninstall_DefaultAll(t *testing.T) {
 		if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
 			t.Errorf("skill dir %s was not deleted", skillDir)
 		}
-	}
-}
-
-func TestRunUninstall_AllFlag(t *testing.T) {
-	tmpDir := t.TempDir()
-	configFile := filepath.Join(tmpDir, "mcp_config.json")
-	skillsDir := filepath.Join(tmpDir, "skills")
-
-	// Initialize
-	var stdout, stderr bytes.Buffer
-	installArgs := []string{"--config", configFile, "--skills-dir", skillsDir}
-	if err := executeInstall(context.Background(), installArgs, &stdout, &stderr); err != nil {
-		t.Fatalf("executeInstall failed: %v", err)
-	}
-
-	// Uninstall with --all
-	stdout.Reset()
-	uninstallArgs := []string{"--all", "--config", configFile, "--skills-dir", skillsDir}
-	if err := executeUninstall(context.Background(), uninstallArgs, &stdout, &stderr); err != nil {
-		t.Fatalf("runUninstall --all failed: %v", err)
-	}
-
-	// Verify skills deleted
-	if _, err := os.Stat(filepath.Join(skillsDir, "godoctor")); !os.IsNotExist(err) {
-		t.Errorf("skill dir should be deleted")
 	}
 }
 

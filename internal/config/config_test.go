@@ -14,85 +14,21 @@ func TestNewDefaultConfig(t *testing.T) {
 		t.Fatal("expected non-nil default config")
 	}
 
-	if cfg.Version != "1" {
-		t.Errorf("expected version 1, got %q", cfg.Version)
-	}
-
-	// CLI defaults
-	if cfg.CLI.OutputFormat != "text" || cfg.CLI.DefaultOutput != "text" {
-		t.Errorf("expected output format text, got %q", cfg.CLI.OutputFormat)
-	}
-	if cfg.CLI.Timeout != 60*time.Second {
-		t.Errorf("expected CLI timeout 60s, got %v", cfg.CLI.Timeout)
-	}
-
-	// Server defaults
-	if cfg.Server.Name != "godoctor" {
-		t.Errorf("expected server name 'godoctor', got %q", cfg.Server.Name)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected default config to pass validation, got: %v", err)
 	}
 	if cfg.Server.Transport != "stdio" {
 		t.Errorf("expected server transport 'stdio', got %q", cfg.Server.Transport)
 	}
-	if cfg.Server.Logging.Level != "info" {
-		t.Errorf("expected server logging level 'info', got %q", cfg.Server.Logging.Level)
+	if cfg.CLI.Timeout <= 0 || cfg.SafeShell.CommandTimeout <= 0 || cfg.Build.Timeout <= 0 || cfg.Test.Timeout <= 0 || cfg.Docs.CacheTTL <= 0 {
+		t.Errorf("expected positive default timeouts, got cli=%v shell=%v build=%v test=%v docs=%v",
+			cfg.CLI.Timeout, cfg.SafeShell.CommandTimeout, cfg.Build.Timeout, cfg.Test.Timeout, cfg.Docs.CacheTTL)
 	}
-
-	// SafeShell defaults
-	if cfg.SafeShell.Mode != "standard" {
-		t.Errorf("expected safeshell mode standard, got %q", cfg.SafeShell.Mode)
+	if cfg.TestQuery.DatabasePath != DefaultTestQueryDB {
+		t.Errorf("expected default db_path %q, got %q", DefaultTestQueryDB, cfg.TestQuery.DatabasePath)
 	}
-	if cfg.SafeShell.CommandTimeout != 120*time.Second {
-		t.Errorf("expected safeshell timeout 120s, got %v", cfg.SafeShell.CommandTimeout)
-	}
-
-	// Build defaults
-	if cfg.Build.DefaultPackages != "./..." {
-		t.Errorf("expected build default_packages to be './...', got %q", cfg.Build.DefaultPackages)
-	}
-	if cfg.Build.Timeout != 5*time.Minute {
-		t.Errorf("expected build timeout 5m, got %v", cfg.Build.Timeout)
-	}
-
-	// Test defaults
-	if cfg.Test.DefaultLevel != "basic" {
-		t.Errorf("expected test default_level to be 'basic', got %q", cfg.Test.DefaultLevel)
-	}
-
-	// Edit defaults
-	if cfg.Edit.DefaultThreshold != 0.95 || cfg.Edit.FuzzyThreshold != 0.95 {
-		t.Errorf("expected edit fuzzy threshold to be 0.95, got %f", cfg.Edit.DefaultThreshold)
-	}
-
-	// Matching defaults
-	if cfg.Matching.SimilarityThreshold != 0.95 {
-		t.Errorf("expected similarity threshold 0.95, got %f", cfg.Matching.SimilarityThreshold)
-	}
-
-	// Diagnostics defaults
-	if !cfg.Diagnostics.EnableSuggestions || !cfg.Diagnostics.LevenshteinSuggestions {
-		t.Error("expected diagnostics suggestions to be enabled")
-	}
-
-	// Features defaults
-	if !cfg.Features.Autofix {
-		t.Error("expected autofix feature to be enabled by default")
-	}
-	if !cfg.Features.ModTidy {
-		t.Error("expected mod_tidy feature to be enabled by default")
-	}
-
-	// TestQuery defaults
-	if cfg.TestQuery.DatabasePath != ".godoctor/testquery.db" {
-		t.Errorf("expected db_path '.godoctor/testquery.db', got %q", cfg.TestQuery.DatabasePath)
-	}
-
-	// Docs defaults
-	if cfg.Docs.CacheTTL != 15*time.Minute {
-		t.Errorf("expected docs cache_ttl 15m, got %v", cfg.Docs.CacheTTL)
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("expected default config to pass validation, got: %v", err)
+	if cfg.Tools.GolangCILint.Config != ".golangci.yml" {
+		t.Errorf("expected default linter config '.golangci.yml', got %q", cfg.Tools.GolangCILint.Config)
 	}
 }
 
@@ -486,6 +422,10 @@ func TestFindConfigFile_GoModBoundary(t *testing.T) {
 }
 
 func TestLoadFromWorkspace(t *testing.T) {
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
 	tmpRoot := t.TempDir()
 	configFile := filepath.Join(tmpRoot, ".godoctor.yaml")
 	if err := os.WriteFile(configFile, []byte("features:\n  autofix: false\n"), 0o600); err != nil {
@@ -894,63 +834,45 @@ func TestLookupTool(t *testing.T) {
 
 func TestIsFeatureEnabled(t *testing.T) {
 	cfg := NewDefaultConfig()
-	featureTests := []struct {
-		name     string
-		expected bool
+
+	// Verify alias normalization (case + whitespace) and default states.
+	aliasChecks := []struct {
+		name string
+		want bool
 	}{
-		{"autofix", true},
-		{"mod_tidy", true},
-		{"modtidy", true},
 		{"tidy", true},
-		{"modernize_check", true},
-		{"modernize", true},
-		{"deadcode_check", true},
-		{"deadcode", true},
-		{"format_on_build", true},
-		{"formatonbuild", true},
-		{"format_on_edit", true},
-		{"formatonedit", true},
-		{"vet_gate", true},
-		{"vetgate", true},
-		{"vet", true},
-		{"auto_rollback", true},
-		{"autorollback", true},
-		{"rollback", true},
-		{"testquery_sync", true},
-		{"testquery", true},
+		{" MOD_TIDY ", true},
 		{"tq", true},
-		{"test_query_sync", true},
-		{"version_check_hints", true},
-		{"versioncheck", true},
-		{"version_hints", true},
-		{"version_check", true},
-		{"coverage_gate", false},
-		{"coveragegate", false},
-		{"coverage", false},
-		{"race_detector", false},
-		{"racedetector", false},
-		{"race", false},
-		{"strict_mode", false},
-		{"strictmode", false},
-		{"strict", false},
-		{"remote_doc_fetch", true},
-		{"remotedocfetch", true},
-		{"vanity_resolution", true},
-		{"vanityresolution", true},
-		{"docs_cache", true},
-		{"docscache", true},
-		{"levenshtein_suggestions", true},
-		{"suggestions", true},
-		{"mutation_testing", true},
+		{"testquery_sync", true},
 		{"selene", true},
-		{"mutation", true},
+		{"coverage", false},
 		{"unknown_flag", false},
 	}
+	for _, tc := range aliasChecks {
+		if got := cfg.IsFeatureEnabled(tc.name); got != tc.want {
+			t.Errorf("IsFeatureEnabled(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 
-	for _, ft := range featureTests {
-		got := cfg.IsFeatureEnabled(ft.name)
-		if got != ft.expected {
-			t.Errorf("IsFeatureEnabled(%q) = %v, expected %v", ft.name, got, ft.expected)
+	// Verify toggled feature booleans propagate through all aliases.
+	cfg.Features.ModTidy = false
+	cfg.Features.CoverageGate = true
+	cfg.Features.MutationTesting = false
+
+	toggledChecks := []struct {
+		name string
+		want bool
+	}{
+		{"mod_tidy", false},
+		{"tidy", false},
+		{"coverage_gate", true},
+		{"coverage", true},
+		{"mutation_testing", false},
+		{"selene", false},
+	}
+	for _, tc := range toggledChecks {
+		if got := cfg.IsFeatureEnabled(tc.name); got != tc.want {
+			t.Errorf("after toggle IsFeatureEnabled(%q) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

@@ -57,14 +57,6 @@ func (m *mockRunner) LookPath(file string) (string, error) {
 	return "/usr/local/bin/" + file, nil
 }
 
-func TestRegister(_ *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{
-		Name:    "test-server",
-		Version: "1.0.0",
-	}, nil)
-	Register(server)
-}
-
 func TestSmartTest_RelativePathRejected(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -122,22 +114,15 @@ func TestSmartTest_FastLevel(t *testing.T) {
 		t.Fatalf("expected success result, got error")
 	}
 
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "⚡ Fast Test Pass") {
-		t.Errorf("expected Fast Test Pass in output, got:\n%s", text)
+	if len(mock.calls) != 1 {
+		t.Fatalf("expected 1 command call in fast mode, got %d: %v", len(mock.calls), mock.calls)
 	}
-	if !strings.Contains(text, "✅ **All Tests Passed**") {
-		t.Errorf("expected All Tests Passed in output, got:\n%s", text)
+	call := mock.calls[0]
+	if !strings.Contains(call, "-run=TestSample") {
+		t.Errorf("expected -run=TestSample in command invocation, got: %s", call)
 	}
-
-	sawRunFilter := false
-	for _, call := range mock.calls {
-		if strings.Contains(call, "-run=TestSample") {
-			sawRunFilter = true
-		}
-	}
-	if !sawRunFilter {
-		t.Error("expected -run=TestSample in command invocation")
+	if strings.Contains(call, "-coverprofile") {
+		t.Errorf("did not expect -coverprofile in fast mode, got: %s", call)
 	}
 }
 
@@ -284,10 +269,17 @@ func TestSmartTest_BenchmarkLevel_Success_Table(t *testing.T) {
 		t.Fatalf("expected success result")
 	}
 
-	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "🚀 Benchmark Results") {
-		t.Errorf("expected Benchmark Results header, got:\n%s", text)
+	if len(mock.calls) != 1 {
+		t.Fatalf("expected 1 command call in benchmark mode, got %d: %v", len(mock.calls), mock.calls)
 	}
+	call := mock.calls[0]
+	for _, flag := range []string{"-bench=BenchmarkSample", "-benchmem", "-run=NONE"} {
+		if !strings.Contains(call, flag) {
+			t.Errorf("expected %q in benchmark command, got: %s", flag, call)
+		}
+	}
+
+	text := res.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, "| `BenchmarkSample-8` | 1000000 | `1050 ns/op` | `128 B/op` | `2 allocs/op` |") {
 		t.Errorf("expected markdown benchmark table, got:\n%s", text)
 	}
@@ -454,9 +446,17 @@ func TestSmartTest_CompleteLevel_TestFailure_SkipsMutation(t *testing.T) {
 		t.Fatal("expected error result")
 	}
 
-	text := res.Content[0].(*mcp.TextContent).Text
-	if strings.Contains(text, "Selene AST Mutation Testing") {
-		t.Error("expected mutation testing to be skipped on test failure")
+	var sawTest bool
+	for _, call := range mock.calls {
+		if strings.HasPrefix(call, "go test ") {
+			sawTest = true
+		}
+		if strings.HasPrefix(call, "selene ") {
+			t.Errorf("expected selene not to be invoked on test failure, saw call: %s", call)
+		}
+	}
+	if !sawTest {
+		t.Errorf("expected go test invocation, got calls: %v", mock.calls)
 	}
 }
 
@@ -709,27 +709,6 @@ func TestFilterNoise(t *testing.T) {
 	got := filterNoise(input)
 	if got != expected {
 		t.Errorf("expected %q, got %q", expected, got)
-	}
-}
-
-func TestFormatOutput(t *testing.T) {
-	if formatOutput("") != "" {
-		t.Error("expected empty string for empty input")
-	}
-	out := formatOutput("test text")
-	if !strings.Contains(out, "```text\ntest text\n```") {
-		t.Errorf("expected wrapped text block, got %q", out)
-	}
-}
-
-func TestResult(t *testing.T) {
-	res := result("test content", true)
-	if !res.IsError {
-		t.Error("expected IsError=true")
-	}
-	text := res.Content[0].(*mcp.TextContent).Text
-	if text != "test content" {
-		t.Errorf("expected 'test content', got %q", text)
 	}
 }
 

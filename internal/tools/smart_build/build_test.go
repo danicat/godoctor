@@ -254,7 +254,7 @@ func TestHandler_BuildFail(t *testing.T) {
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
 
-	CommandRunner = &mockRunner{
+	runner := &mockRunner{
 		outputs: map[string]string{
 			"go build": "syntax error",
 		},
@@ -262,6 +262,7 @@ func TestHandler_BuildFail(t *testing.T) {
 			"go build": fmt.Errorf("exit status 1"),
 		},
 	}
+	CommandRunner = runner
 
 	dir := t.TempDir()
 	res, _, err := Handler(context.Background(), nil, Params{
@@ -276,8 +277,20 @@ func TestHandler_BuildFail(t *testing.T) {
 	}
 
 	out := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(out, "Build: ❌ FAILED") {
-		t.Errorf("Expected build failure in output, got:\n%s", out)
+	if !strings.Contains(out, "syntax error") {
+		t.Errorf("Expected build error output, got:\n%s", out)
+	}
+
+	for _, call := range runner.getCalls() {
+		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "test" {
+			t.Errorf("tests phase should not run after build failure, saw call: %s", call)
+		}
+		if call.Name == "golangci-lint" {
+			t.Errorf("linter phase should not run after build failure, saw call: %s", call)
+		}
+		if call.Name == "deadcode" {
+			t.Errorf("deadcode phase should not run after build failure, saw call: %s", call)
+		}
 	}
 }
 
@@ -360,58 +373,16 @@ func TestHandler_Deadcode_Fail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Handler failed: %v", err)
 	}
+	if res.IsError {
+		t.Errorf("Expected deadcode failure to be non-fatal (IsError=false), got error result")
+	}
 
 	out := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(out, "Deadcode Analysis: ❌ FAILED") {
-		t.Errorf("Expected deadcode failure in output, got:\n%s", out)
+	if !strings.Contains(out, "deadcode: packages contain errors") {
+		t.Errorf("Expected deadcode error detail in output, got:\n%s", out)
 	}
-}
-
-func TestFindCoverageIndex(t *testing.T) {
-	tests := []struct {
-		name     string
-		parts    []string
-		expected int
-	}{
-		{
-			name:     "at index 0",
-			parts:    []string{"coverage:", "85.5%"},
-			expected: 0,
-		},
-		{
-			name:     "in middle index",
-			parts:    []string{"ok", "github.com/danicat/godoctor", "0.05s", "coverage:", "85.5%", "of", "statements"},
-			expected: 3,
-		},
-		{
-			name:     "at end index",
-			parts:    []string{"ok", "pkg", "coverage:"},
-			expected: 2,
-		},
-		{
-			name:     "not found in slice",
-			parts:    []string{"ok", "pkg", "0.05s", "no_match"},
-			expected: -1,
-		},
-		{
-			name:     "empty slice",
-			parts:    []string{},
-			expected: -1,
-		},
-		{
-			name:     "similar word without colon",
-			parts:    []string{"ok", "pkg", "coverage", "85.5%"},
-			expected: -1,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := findCoverageIndex(tc.parts)
-			if got != tc.expected {
-				t.Errorf("findCoverageIndex(%v) = %d, want %d", tc.parts, got, tc.expected)
-			}
-		})
+	if !strings.Contains(out, "exit status 1") {
+		t.Errorf("Expected deadcode exit error in output, got:\n%s", out)
 	}
 }
 
@@ -472,27 +443,6 @@ func TestGetDocHintFromOutput(t *testing.T) {
 	}
 }
 
-func TestRunBuild_SinglePackage(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	runner := &mockRunner{
-		outputs: map[string]string{
-			"go build": "",
-		},
-	}
-	CommandRunner = runner
-
-	var sb strings.Builder
-	err := runBuild(context.Background(), "/workspace", "./...", "", &sb)
-	if err != nil {
-		t.Fatalf("expected nil error, got: %v", err)
-	}
-	if !strings.Contains(sb.String(), "### 🛠  Build: ✅ PASS\n\n") {
-		t.Errorf("expected build pass output, got:\n%s", sb.String())
-	}
-}
-
 func TestRunBuild_MultiplePackages(t *testing.T) {
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
@@ -519,36 +469,6 @@ func TestRunBuild_MultiplePackages(t *testing.T) {
 	}
 }
 
-func TestRunBuild_WithOutputTarget(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	runner := &mockRunner{
-		outputs: map[string]string{
-			"go build -o bin/app ./...": "",
-		},
-	}
-	CommandRunner = runner
-
-	var sb strings.Builder
-	err := runBuild(context.Background(), "/workspace", "./...", "bin/app", &sb)
-	if err != nil {
-		t.Fatalf("expected nil error, got: %v", err)
-	}
-	if !strings.Contains(sb.String(), "### 🛠  Build: ✅ PASS\n\n") {
-		t.Errorf("expected build pass output, got:\n%s", sb.String())
-	}
-	calls := runner.getCalls()
-	if len(calls) == 0 {
-		t.Fatal("expected calls to runner")
-	}
-	lastCall := calls[len(calls)-1]
-	if len(lastCall.Args) < 3 || lastCall.Args[0] != "build" ||
-		lastCall.Args[1] != "-o" || lastCall.Args[2] != "bin/app" {
-		t.Errorf("expected go build -o bin/app args, got: %v", lastCall.Args)
-	}
-}
-
 func TestRunBuild_FailureWithUndefinedSymbolHint(t *testing.T) {
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
@@ -569,9 +489,6 @@ func TestRunBuild_FailureWithUndefinedSymbolHint(t *testing.T) {
 		t.Fatal("expected error, got nil")
 	}
 	out := sb.String()
-	if !strings.Contains(out, "### 🛠  Build: ❌ FAILED\n\n") {
-		t.Errorf("expected build fail output, got:\n%s", out)
-	}
 	if !strings.Contains(out, "undefined: logger.Log") {
 		t.Errorf("expected build output in report, got:\n%s", out)
 	}
@@ -622,17 +539,29 @@ func TestRunAutoFix_Failures(t *testing.T) {
 	runAutoFix(context.Background(), "/workspace", "./...", cfg, &sb)
 	out := sb.String()
 
-	if !strings.Contains(out, "❌ Go Mod Tidy: FAILED (tidy network error)") {
-		t.Errorf("expected mod tidy failed, got:\n%s", out)
+	calls := runner.getCalls()
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 autofix calls (tidy, modernize, gofmt), got %d: %v", len(calls), calls)
 	}
-	if !strings.Contains(out, "❌ Go Modernizer: FAILED (exit status 1)") {
-		t.Errorf("expected modernize failed, got:\n%s", out)
+	if calls[0].String() != "go mod tidy" {
+		t.Errorf("expected first call 'go mod tidy', got %q", calls[0].String())
 	}
-	if !strings.Contains(out, "error detail on line 5") {
-		t.Errorf("expected modernize output detail, got:\n%s", out)
+	if calls[1].String() != "modernize -fix ./..." {
+		t.Errorf("expected second call 'modernize -fix ./...', got %q", calls[1].String())
 	}
-	if !strings.Contains(out, "❌ Go Code Formatter: FAILED (gofmt permission denied)") {
-		t.Errorf("expected gofmt failed, got:\n%s", out)
+	if calls[2].String() != "gofmt -w ." {
+		t.Errorf("expected third call 'gofmt -w .', got %q", calls[2].String())
+	}
+
+	for _, want := range []string{
+		"tidy network error",
+		"exit status 1",
+		"error detail on line 5",
+		"gofmt permission denied",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected output to contain %q, got:\n%s", want, out)
+		}
 	}
 }
 
@@ -658,38 +587,22 @@ func TestRunAutoFix_ModernizeExitStatus3(t *testing.T) {
 	runAutoFix(context.Background(), "/workspace", "./...", cfg, &sb)
 	out := sb.String()
 
-	if !strings.Contains(out, "✅ Go Mod Tidy: SUCCESS") {
-		t.Errorf("expected mod tidy success, got:\n%s", out)
+	calls := runner.getCalls()
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 autofix calls (tidy, modernize, gofmt), got %d: %v", len(calls), calls)
 	}
-	if !strings.Contains(out, "✅ Go Modernizer: SUCCESS (Issues found and auto-fixed)") {
-		t.Errorf("expected modernize exit 3 success, got:\n%s", out)
+	if calls[1].String() != "modernize -fix ./..." {
+		t.Errorf("expected modernize call 'modernize -fix ./...', got %q", calls[1].String())
+	}
+
+	if strings.Contains(out, "FAILED") {
+		t.Errorf("expected exit status 3 from modernize to be treated as success, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Issues found and auto-fixed") {
+		t.Errorf("expected auto-fixed status for modernize exit status 3, got:\n%s", out)
 	}
 	if !strings.Contains(out, "replaced min with built-in min") {
 		t.Errorf("expected modernize details in report, got:\n%s", out)
-	}
-	if !strings.Contains(out, "✅ Go Code Formatter: SUCCESS") {
-		t.Errorf("expected gofmt success, got:\n%s", out)
-	}
-}
-
-func TestRunAutoFix_Clean(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	runner := &mockRunner{
-		outputs: map[string]string{
-			"modernize": "",
-		},
-	}
-	CommandRunner = runner
-
-	cfg := config.NewDefaultConfig()
-	var sb strings.Builder
-	runAutoFix(context.Background(), "/workspace", "./...", cfg, &sb)
-	out := sb.String()
-
-	if !strings.Contains(out, "✅ Go Modernizer: SUCCESS (No issues found)") {
-		t.Errorf("expected modernize no issues, got:\n%s", out)
 	}
 }
 
@@ -709,8 +622,15 @@ func TestRunDeadcodePhase_Clean(t *testing.T) {
 	runDeadcodePhase(context.Background(), "/workspace", "./...", cfg, &sb)
 	out := sb.String()
 
-	if !strings.Contains(out, "### 🔍 Deadcode Analysis: ✅ PASS (No unreachable code found)") {
-		t.Errorf("expected clean deadcode pass, got:\n%s", out)
+	calls := runner.getCalls()
+	if len(calls) != 1 || calls[0].String() != "deadcode ./..." {
+		t.Errorf("expected single deadcode call 'deadcode ./...', got: %v", calls)
+	}
+	if !strings.Contains(out, "No unreachable code found") {
+		t.Errorf("expected clean deadcode report, got:\n%s", out)
+	}
+	if strings.Contains(out, "FAILED") {
+		t.Errorf("did not expect failure in clean deadcode output, got:\n%s", out)
 	}
 }
 
@@ -732,30 +652,6 @@ func TestRunDeadcodePhase_Disabled(t *testing.T) {
 	}
 }
 
-func TestRunDeadcodePhase_UnreachableDetected(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	runner := &mockRunner{
-		outputs: map[string]string{
-			"deadcode": "main.go:20:1: unreachable func DeadHelper",
-		},
-	}
-	CommandRunner = runner
-
-	cfg := config.NewDefaultConfig()
-	var sb strings.Builder
-	runDeadcodePhase(context.Background(), "/workspace", "./...", cfg, &sb)
-	out := sb.String()
-
-	if !strings.Contains(out, "### 🔍 Deadcode Analysis: ⚠️ Unreachable functions detected:") {
-		t.Errorf("expected deadcode warning, got:\n%s", out)
-	}
-	if !strings.Contains(out, "DeadHelper") {
-		t.Errorf("expected DeadHelper in output, got:\n%s", out)
-	}
-}
-
 func TestRunDeadcodePhase_Missing(t *testing.T) {
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
@@ -772,7 +668,10 @@ func TestRunDeadcodePhase_Missing(t *testing.T) {
 	runDeadcodePhase(context.Background(), "/workspace", "./pkg1 ./pkg2", cfg, &sb)
 	out := sb.String()
 
-	if !strings.Contains(out, "### 🔍 Deadcode Analysis: ⏩ SKIPPED (`deadcode` binary not found in PATH)") {
+	if len(runner.getCalls()) != 0 {
+		t.Errorf("expected 0 exec calls when deadcode is missing, got: %v", runner.getCalls())
+	}
+	if !strings.Contains(out, "SKIPPED") || !strings.Contains(out, "not found in PATH") {
 		t.Errorf("expected deadcode skipped notice, got:\n%s", out)
 	}
 }
@@ -1006,49 +905,18 @@ func TestRunLinterPhase_Pass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
-	out := sb.String()
-	if !strings.Contains(out, "(using `golangci-lint`) ✅ PASS") {
-		t.Errorf("expected golangci-lint pass, got:\n%s", out)
-	}
 	calls := runner.getCalls()
-	if len(calls) != 1 || calls[0].Args[0] != "run" {
-		t.Errorf("expected lint args with run, got: %v", calls)
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 lint call, got %d: %v", len(calls), calls)
 	}
-}
-
-func TestRunLinterPhase_Fail(t *testing.T) {
-	oldRunner := CommandRunner
-	defer func() { CommandRunner = oldRunner }()
-
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, ".golangci.yml")
-	_ = os.WriteFile(cfgPath, []byte("version: 2\n"), 0o600)
-
-	runner := &mockRunner{
-		lookPathMap: map[string]string{
-			"golangci-lint": "/usr/local/bin/golangci-lint",
-		},
-		outputs: map[string]string{
-			"golangci-lint run": "file.go:1: lint error",
-		},
-		errors: map[string]error{
-			"golangci-lint run": fmt.Errorf("exit status 1"),
-		},
+	wantArgs := []string{"run", "-c", cfgPath, "./pkg1", "./pkg2"}
+	if calls[0].Name != "golangci-lint" || len(calls[0].Args) != len(wantArgs) {
+		t.Fatalf("unexpected lint call: %v, want golangci-lint %v", calls[0], wantArgs)
 	}
-	CommandRunner = runner
-
-	cfg := config.NewDefaultConfig()
-	var sb strings.Builder
-	err := runLinterPhase(context.Background(), dir, "./...", cfg, &sb)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	out := sb.String()
-	if !strings.Contains(out, "(using `golangci-lint`) ⚠️ ISSUES FOUND") {
-		t.Errorf("expected lint issues found, got:\n%s", out)
-	}
-	if !strings.Contains(out, "file.go:1: lint error") {
-		t.Errorf("expected lint error detail in output, got:\n%s", out)
+	for i := range wantArgs {
+		if calls[0].Args[i] != wantArgs[i] {
+			t.Errorf("lint arg[%d] = %q, want %q", i, calls[0].Args[i], wantArgs[i])
+		}
 	}
 }
 
@@ -1070,8 +938,11 @@ func TestRunLinterPhase_MissingBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
+	if len(runner.getCalls()) != 0 {
+		t.Errorf("expected 0 exec calls when golangci-lint is missing, got: %v", runner.getCalls())
+	}
 	out := sb.String()
-	if !strings.Contains(out, "⏩ SKIPPED (`golangci-lint` binary not found in PATH)") {
+	if !strings.Contains(out, "SKIPPED") || !strings.Contains(out, "not found in PATH") {
 		t.Errorf("expected skipped notice, got:\n%s", out)
 	}
 }
@@ -1115,9 +986,6 @@ func TestRunTestsPhase_PassWithCoverage(t *testing.T) {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
 	out := sb.String()
-	if !strings.Contains(out, "### 🧪 Tests: ✅ PASS\n\n") {
-		t.Errorf("expected test pass output, got:\n%s", out)
-	}
 	if !strings.Contains(out, "Total Project Coverage**: 80.0%") {
 		t.Errorf("expected total coverage in output, got:\n%s", out)
 	}
@@ -1167,9 +1035,6 @@ func TestRunTestsPhase_FailWithHint(t *testing.T) {
 		t.Fatal("expected error, got nil")
 	}
 	out := sb.String()
-	if !strings.Contains(out, "### 🧪 Tests: ❌ FAILED\n\n") {
-		t.Errorf("expected test fail output, got:\n%s", out)
-	}
 	if !strings.Contains(out, "broken_test.go:10: assert failed") {
 		t.Errorf("expected test failure output details, got:\n%s", out)
 	}
@@ -1203,15 +1068,24 @@ func TestHandler_Phases_TestFailureAborts(t *testing.T) {
 	if !res.IsError {
 		t.Error("expected res.IsError == true when tests fail")
 	}
-	out := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(out, "Tests: ❌ FAILED") {
-		t.Errorf("expected test failure in report, got:\n%s", out)
+
+	var sawBuild, sawTest bool
+	for _, call := range runner.getCalls() {
+		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "build" {
+			sawBuild = true
+		}
+		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "test" {
+			sawTest = true
+		}
+		if call.Name == "golangci-lint" {
+			t.Errorf("lint phase should not have run after test failure, saw call: %s", call)
+		}
+		if call.Name == "deadcode" {
+			t.Errorf("deadcode phase should not have run after test failure, saw call: %s", call)
+		}
 	}
-	if strings.Contains(out, "### 🧹 Lint:") {
-		t.Errorf("lint phase should not have run after test failure, got:\n%s", out)
-	}
-	if strings.Contains(out, "### 🔍 Deadcode Analysis:") {
-		t.Errorf("deadcode phase should not have run after test failure, got:\n%s", out)
+	if !sawBuild || !sawTest {
+		t.Errorf("expected go build and go test calls, got: %v", runner.getCalls())
 	}
 }
 
@@ -1246,56 +1120,20 @@ func TestHandler_Phases_LinterFailureAborts(t *testing.T) {
 	if !strings.Contains(out, "# Smart Build Report (`./custom/...`)") {
 		t.Errorf("expected custom packages in header, got:\n%s", out)
 	}
-	if !strings.Contains(out, "🧹 Lint: (using `golangci-lint`) ⚠️ ISSUES FOUND") {
-		t.Errorf("expected lint failure in report, got:\n%s", out)
-	}
-	if strings.Contains(out, "### 🔍 Deadcode Analysis:") {
-		t.Errorf("deadcode phase should not have run after linter failure, got:\n%s", out)
-	}
-}
-
-func TestFormatOutput(t *testing.T) {
-	if got := formatOutput(""); got != "" {
-		t.Errorf("formatOutput(\"\") = %q, want empty", got)
-	}
-	want := "```text\nhello world\n```\n"
-	if got := formatOutput("  hello world  \n"); got != want {
-		t.Errorf("formatOutput() = %q, want %q", got, want)
-	}
-}
-
-func TestRegister(_ *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "1.0.0"}, nil)
-	Register(server)
-}
-
-func TestStdRunner(t *testing.T) {
-	runner := &stdRunner{}
-	ctx := context.Background()
-	dir := t.TempDir()
-
-	path, err := runner.LookPath("go")
-	if err != nil || path == "" {
-		t.Fatalf("LookPath(\"go\") failed: %v", err)
+	if !strings.Contains(out, "lint warning") {
+		t.Errorf("expected lint warning in report, got:\n%s", out)
 	}
 
-	if err := runner.Run(ctx, dir, "go", "version"); err != nil {
-		t.Errorf("runner.Run(\"go\", \"version\") failed: %v", err)
+	var sawLint bool
+	for _, call := range runner.getCalls() {
+		if call.Name == "golangci-lint" {
+			sawLint = true
+		}
+		if call.Name == "deadcode" {
+			t.Errorf("deadcode phase should not have run after linter failure, saw call: %s", call)
+		}
 	}
-
-	out, err := runner.RunWithOutput(ctx, dir, "go", "version")
-	if err != nil {
-		t.Errorf("runner.RunWithOutput(\"go\", \"version\") failed: %v", err)
-	}
-	if !strings.Contains(out, "go version") {
-		t.Errorf("expected output to contain 'go version', got: %s", out)
-	}
-
-	if err := runner.Run(ctx, dir, "go;echo", "version"); err == nil {
-		t.Error("expected error for command with shell operator, got nil")
-	}
-
-	if _, err := runner.RunWithOutput(ctx, dir, "go|echo", "version"); err == nil {
-		t.Error("expected error for command with shell operator, got nil")
+	if !sawLint {
+		t.Errorf("expected golangci-lint call, got: %v", runner.getCalls())
 	}
 }

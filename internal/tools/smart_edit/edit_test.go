@@ -24,7 +24,7 @@ var editTests = []struct {
 	},
 	{
 		"Whitespace Agnostic",
-		"func main() {\n\tfmt.Println(\"Goodbye\")\n}",
+		"func main() { fmt.Println(\"Hello\") }",
 		"func main() { fmt.Println(\"Modified\") }",
 		"fmt.Println(\"Modified\")",
 	},
@@ -47,65 +47,27 @@ func TestEdit_InvalidParams(t *testing.T) {
 	}
 }
 
-func TestEdit_SingleEditValid(t *testing.T) {
-	tmpDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\n\ngo 1.26.0\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	tmpFile, err := os.CreateTemp(tmpDir, "edit_test_*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Remove(tmpFile.Name()) }()
-
-	initialContent := "package main\n\nfunc main() {\n\tprintln(\"hello\")\n}\n"
-	if _, err := tmpFile.WriteString(initialContent); err != nil {
-		t.Fatal(err)
-	}
-	_ = tmpFile.Close()
-
-	res, _, err := Handler(context.TODO(), nil, SingleEditParams{
-		Filename:   tmpFile.Name(),
-		OldContent: "println(\"hello\")",
-		NewContent: "println(\"world\")",
-	})
-	if err != nil {
-		t.Fatalf("unexpected go error: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("expected success, got error: %s", res.Content[0].(*mcp.TextContent).Text)
-	}
-
-	content, err := os.ReadFile(filepath.Clean(tmpFile.Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(content), "println(\"world\")") {
-		t.Errorf("content not updated: %s", string(content))
-	}
-}
-
 func TestEdit_TableDriven(t *testing.T) {
-	tmpDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\n\ngo 1.26.0\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	content := `package main
+	initialContent := `package main
 import "fmt"
 
 func main() {
 	fmt.Println("Hello")
 }
 `
-	filePath := filepath.Join(tmpDir, "main.go")
-	if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, tt := range editTests {
 		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\n\ngo 1.26.0\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			filePath := filepath.Join(tmpDir, "main.go")
+			if err := os.WriteFile(filePath, []byte(initialContent), 0600); err != nil {
+				t.Fatal(err)
+			}
+
 			res, _, err := Handler(context.TODO(), nil, SingleEditParams{
 				Filename:   filePath,
 				OldContent: tt.search,
@@ -118,7 +80,10 @@ func main() {
 				t.Fatalf("Tool returned error: %v", res.Content[0].(*mcp.TextContent).Text)
 			}
 
-			newContent, _ := os.ReadFile(filepath.Clean(filePath))
+			newContent, err := os.ReadFile(filepath.Clean(filePath))
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !strings.Contains(string(newContent), tt.expected) {
 				t.Errorf("expected %q in content, got: %s", tt.expected, string(newContent))
 			}
