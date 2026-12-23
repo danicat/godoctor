@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package readdocs_test
+package godoc_test
 
 import (
 	"context"
@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/danicat/godoctor/internal/godoc"
-	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -32,7 +31,7 @@ const (
 
 type docTestCase struct {
 	name        string
-	params      readdocs.Params
+	params      godoc.Params
 	wantErr     bool
 	wantContent string
 	validate    func(t *testing.T, output string)
@@ -42,43 +41,43 @@ func getDocTestCases() []docTestCase {
 	return []docTestCase{
 		{
 			name:        "Standard Library Function (Markdown Check)",
-			params:      readdocs.Params{ImportPath: pkgFmt, SymbolName: symbolPrintln},
+			params:      godoc.Params{ImportPath: pkgFmt, SymbolName: symbolPrintln},
 			wantErr:     false,
 			wantContent: "func Println",
 		},
 		{
 			name:        "Fuzzy Match Symbol",
-			params:      readdocs.Params{ImportPath: pkgFmt, SymbolName: "Pritln"}, // Typo
+			params:      godoc.Params{ImportPath: pkgFmt, SymbolName: "Pritln"}, // Typo
 			wantErr:     true,
 			wantContent: symbolPrintln, // Expect the correct suggestion to appear in the error
 		},
 		{
 			name:        "Package-Level Documentation",
-			params:      readdocs.Params{ImportPath: "os"},
+			params:      godoc.Params{ImportPath: "os"},
 			wantErr:     false,
 			wantContent: "# os",
 		},
 		{
 			name:        "Symbol Not Found",
-			params:      readdocs.Params{ImportPath: pkgFmt, SymbolName: "NonExistentSymbol"},
+			params:      godoc.Params{ImportPath: pkgFmt, SymbolName: "NonExistentSymbol"},
 			wantErr:     true,
 			wantContent: `symbol "NonExistentSymbol" not found in package fmt`,
 		},
 		{
 			name:        "Package Not Found",
-			params:      readdocs.Params{ImportPath: "non/existent/package"},
+			params:      godoc.Params{ImportPath: "non/existent/package"},
 			wantErr:     true,
 			wantContent: "could not find documentation for non/existent/package",
 		},
 		{
 			name:        "Empty Package Path",
-			params:      readdocs.Params{ImportPath: ""},
+			params:      godoc.Params{ImportPath: ""},
 			wantErr:     true,
 			wantContent: "import_path cannot be empty",
 		},
 		{
 			name:    "JSON Format Output",
-			params:  readdocs.Params{ImportPath: pkgFmt, SymbolName: symbolPrintln, Format: "json"},
+			params:  godoc.Params{ImportPath: pkgFmt, SymbolName: symbolPrintln, Format: "json"},
 			wantErr: false,
 			validate: func(t *testing.T, output string) {
 				t.Helper()
@@ -96,7 +95,7 @@ func getDocTestCases() []docTestCase {
 		},
 		{
 			name:        "Invalid Format",
-			params:      readdocs.Params{ImportPath: pkgFmt, Format: "yaml"},
+			params:      godoc.Params{ImportPath: pkgFmt, Format: "yaml"},
 			wantErr:     true,
 			wantContent: "invalid format: must be 'markdown' or 'json'",
 		},
@@ -109,7 +108,7 @@ func TestToolHandler(t *testing.T) {
 
 	for _, tc := range getDocTestCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			result, _, err := readdocs.Handler(ctx, nil, tc.params)
+			result, _, err := godoc.Handler(ctx, nil, tc.params)
 			if err != nil {
 				t.Fatalf("ToolHandler returned an unexpected error: %v", err)
 			}

@@ -12,7 +12,7 @@ import (
 
 	"github.com/danicat/godoctor/internal/config"
 	"github.com/danicat/godoctor/internal/safeshell"
-	"github.com/danicat/godoctor/internal/tools/selene"
+	"github.com/danicat/godoctor/internal/selene"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/danicat/godoctor/internal/config"
-	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
+	"github.com/danicat/godoctor/internal/smartbuild"
 	"github.com/danicat/godoctor/internal/versioncheck"
 )
 

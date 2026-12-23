@@ -1,7 +1,6 @@
 // Package server implements the Model Context Protocol (MCP) server for godoctor.
 // It orchestrates tool registration, handles incoming client requests over stdio,
-// and manages the lifecycle of the server. It connects the core logic (tools, graph)
-// to the external world.
+// and manages the lifecycle of the server.
 package server
 
 import (
@@ -9,13 +8,12 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/danicat/godoctor/internal/instructions"
-	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
-	"github.com/danicat/godoctor/internal/tools/selene"
-	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
-	smartedit "github.com/danicat/godoctor/internal/tools/smart_edit"
-	smarttest "github.com/danicat/godoctor/internal/tools/smart_test"
-	testquery "github.com/danicat/godoctor/internal/tools/test_query"
+	"github.com/danicat/godoctor/internal/godoc"
+	"github.com/danicat/godoctor/internal/selene"
+	"github.com/danicat/godoctor/internal/smartbuild"
+	"github.com/danicat/godoctor/internal/smartedit"
+	"github.com/danicat/godoctor/internal/smarttest"
+	"github.com/danicat/godoctor/internal/testquery"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -29,7 +27,7 @@ type Server struct {
 // New creates a new Server instance.
 func New(version string) *Server {
 	srv := &Server{
-		instructions: instructions.Get(),
+		instructions: Instructions(),
 	}
 
 	srv.mcpServer = mcp.NewServer(&mcp.Implementation{
@@ -56,7 +54,7 @@ func (s *Server) RegisterHandlers() error {
 		smartedit.Register(s.mcpServer)
 		smartbuild.Register(s.mcpServer)
 		smarttest.Register(s.mcpServer)
-		readdocs.Register(s.mcpServer)
+		godoc.Register(s.mcpServer)
 		testquery.Register(s.mcpServer)
 		selene.Register(s.mcpServer)
 	})

@@ -1,14 +1,14 @@
-package instructions_test
+package server_test
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/danicat/godoctor/internal/instructions"
+	"github.com/danicat/godoctor/internal/server"
 )
 
-func TestGet(t *testing.T) {
-	instr := instructions.Get()
+func TestInstructions(t *testing.T) {
+	instr := server.Instructions()
 	expectedTools := []string{
 		"smart_edit",
 		"smart_build",
@@ -20,14 +20,14 @@ func TestGet(t *testing.T) {
 
 	for _, tool := range expectedTools {
 		if !strings.Contains(instr, tool) {
-			t.Errorf("instructions.Get() missing %s instruction", tool)
+			t.Errorf("server.Instructions() missing %s instruction", tool)
 		}
 	}
 }
 
-func TestGetForTools(t *testing.T) {
+func TestInstructionsForTools(t *testing.T) {
 	t.Run("Subset of tools", func(t *testing.T) {
-		instr := instructions.GetForTools([]string{"smart_edit", "read_docs"})
+		instr := server.InstructionsForTools([]string{"smart_edit", "read_docs"})
 		if !strings.Contains(instr, "smart_edit") {
 			t.Errorf("expected smart_edit in instructions, got:\n%s", instr)
 		}
@@ -52,7 +52,7 @@ func TestGetForTools(t *testing.T) {
 	})
 
 	t.Run("Tool aliases", func(t *testing.T) {
-		instr := instructions.GetForTools([]string{"edit", "docs", "tq"})
+		instr := server.InstructionsForTools([]string{"edit", "docs", "tq"})
 		if !strings.Contains(instr, "smart_edit") {
 			t.Errorf("expected smart_edit via alias 'edit', got:\n%s", instr)
 		}
@@ -68,15 +68,15 @@ func TestGetForTools(t *testing.T) {
 	})
 
 	t.Run("Nil and empty tool list returns all", func(t *testing.T) {
-		instrNil := instructions.GetForTools(nil)
-		instrEmpty := instructions.GetForTools([]string{})
-		instrAll := instructions.Get()
+		instrNil := server.InstructionsForTools(nil)
+		instrEmpty := server.InstructionsForTools([]string{})
+		instrAll := server.Instructions()
 
 		if instrNil != instrAll {
-			t.Errorf("GetForTools(nil) != Get()")
+			t.Errorf("InstructionsForTools(nil) != Instructions()")
 		}
 		if instrEmpty != instrAll {
-			t.Errorf("GetForTools([]) != Get()")
+			t.Errorf("InstructionsForTools([]) != Instructions()")
 		}
 	})
 }

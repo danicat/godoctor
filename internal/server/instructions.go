@@ -1,5 +1,4 @@
-// Package instructions provides dynamic system instructions for the AI agent.
-package instructions
+package server
 
 import "strings"
 
@@ -70,14 +69,14 @@ var categories = []string{
 	categoryTestingAndAnalytics,
 }
 
-// Get returns the default agent instructions for the server with all tools.
-func Get() string {
-	return GetForTools(nil)
+// Instructions returns the default agent instructions for the server with all tools.
+func Instructions() string {
+	return InstructionsForTools(nil)
 }
 
-// GetForTools returns dynamic agent instructions tailored for the specified list of tool names.
+// InstructionsForTools returns dynamic agent instructions tailored for the specified list of tool names.
 // If toolNames is nil or empty, it returns instructions for all available tools.
-func GetForTools(toolNames []string) string {
+func InstructionsForTools(toolNames []string) string {
 	var filter map[string]bool
 	if len(toolNames) > 0 {
 		filter = make(map[string]bool, len(toolNames))

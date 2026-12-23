@@ -1,12 +1,10 @@
-// Package readdocs implements the documentation retrieval tool.
-package readdocs
+package godoc
 
 import (
 	"context"
 	"fmt"
 	"strings"
 
-	"github.com/danicat/godoctor/internal/godoc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -53,7 +51,7 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 	}
 
 	// Use LoadWithFallback for flexibility on typos
-	doc, err := godoc.LoadWithFallback(ctx, args.ImportPath, args.SymbolName)
+	doc, err := LoadWithFallback(ctx, args.ImportPath, args.SymbolName)
 	if err != nil {
 		return &mcp.CallToolResult{
 			IsError: true,

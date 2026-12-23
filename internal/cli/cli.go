@@ -13,13 +13,13 @@ import (
 	"strings"
 
 	"github.com/danicat/godoctor/internal/config"
+	"github.com/danicat/godoctor/internal/godoc"
+	"github.com/danicat/godoctor/internal/selene"
 	"github.com/danicat/godoctor/internal/server"
-	readdocs "github.com/danicat/godoctor/internal/tools/read_docs"
-	"github.com/danicat/godoctor/internal/tools/selene"
-	smartbuild "github.com/danicat/godoctor/internal/tools/smart_build"
-	smartedit "github.com/danicat/godoctor/internal/tools/smart_edit"
-	smarttest "github.com/danicat/godoctor/internal/tools/smart_test"
-	testquery "github.com/danicat/godoctor/internal/tools/test_query"
+	"github.com/danicat/godoctor/internal/smartbuild"
+	"github.com/danicat/godoctor/internal/smartedit"
+	"github.com/danicat/godoctor/internal/smarttest"
+	"github.com/danicat/godoctor/internal/testquery"
 	"github.com/danicat/godoctor/internal/versioncheck"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
@@ -849,10 +849,10 @@ func invokeSelene(ctx context.Context, rawArgs []string, stdin io.Reader) (*mcp.
 }
 
 func invokeReadDocs(ctx context.Context, rawArgs []string, stdin io.Reader) (*mcp.CallToolResult, error) {
-	var params readdocs.Params
+	var params godoc.Params
 	if err := parseArgs(rawArgs, stdin, &params); err != nil {
 		return nil, fmt.Errorf("invalid arguments for docs: %w", err)
 	}
-	res, _, err := readdocs.Handler(ctx, nil, params)
+	res, _, err := godoc.Handler(ctx, nil, params)
 	return res, err
 }
