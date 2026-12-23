@@ -142,7 +142,7 @@ func commonAncestor(paths []string) string {
 	common := filepath.Dir(paths[0])
 	for _, p := range paths[1:] {
 		dir := filepath.Dir(p)
-		for !strings.HasPrefix(dir, common) {
+		for !isPathWithin(dir, common) {
 			parent := filepath.Dir(common)
 			if parent == common {
 				return common
@@ -151,6 +151,17 @@ func commonAncestor(paths []string) string {
 		}
 	}
 	return common
+}
+
+func isPathWithin(dir, ancestor string) bool {
+	if dir == ancestor {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(ancestor, sep) {
+		ancestor += sep
+	}
+	return strings.HasPrefix(dir, ancestor)
 }
 
 // getAllGoFiles collects all relevant Go files to check, avoiding skills and assets directories.

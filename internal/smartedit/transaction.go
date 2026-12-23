@@ -52,7 +52,7 @@ func backupFiles(
 ) error {
 	for _, edit := range edits {
 		filename := strings.TrimSpace(edit.Filename)
-		if filename == "" || !filepath.IsAbs(filename) {
+		if !filepath.IsAbs(filename) {
 			return errors.New("filename is required and must be an absolute path")
 		}
 		absPath := filepath.Clean(filename)
@@ -93,7 +93,7 @@ func applyMemoryEdits(
 	currentContents map[string][]byte,
 ) *mcp.CallToolResult {
 	for _, edit := range edits {
-		absPath := filepath.Clean(edit.Filename)
+		absPath := filepath.Clean(strings.TrimSpace(edit.Filename))
 		original := string(currentContents[absPath])
 		threshold := edit.Threshold
 		if threshold == 0 {

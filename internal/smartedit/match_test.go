@@ -1,6 +1,7 @@
 package smartedit
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -123,6 +124,46 @@ var findBestMatchTests = []struct {
 		expectMatch: true,
 		minScore:    1.0,
 	},
+	{
+		name:        "Empty and Whitespace-Only Search",
+		content:     "func main() {}",
+		search:      "   \n\t ",
+		expectMatch: false,
+	},
+	{
+		name:        "Whitespace-Only Content",
+		content:     "   \n\t ",
+		search:      "func main()",
+		expectMatch: false,
+	},
+	{
+		name:        "Medium Search 4-7 Chars with Typo",
+		content:     "alpha\nbeta12\ngamma",
+		search:      "beta13",
+		expectMatch: true,
+		minScore:    0.8,
+	},
+	{
+		name:        "Medium Search 8-15 Chars with Tail Seed Only",
+		content:     "prefix\nabcdefghijk\nsuffix",
+		search:      "aXcdXfghijk", // len=11 (seedLen=4, step=2, tailOffset=7): only tail seed 'hijk' matches
+		expectMatch: true,
+		minScore:    0.8,
+	},
+	{
+		name:        "Long Search >= 64 Chars with Typo",
+		content:     "package p\nfunc longFunctionNameWithManyParameters(alpha, beta, gamma, delta int) error {\n\treturn nil\n}\n",
+		search:      "func longFunctionNameWithManyParameterz(alpha, beta, gamma, delta int) error { return nil }",
+		expectMatch: true,
+		minScore:    0.95,
+	},
+	{
+		name:        "Brute-Force Fallback When No Seeds Match (Short Search)",
+		content:     "xxxx\na1b2c3\nyyyy",
+		search:      "axbxcx", // len=6 (seedLen=2): no 2-rune seed appears in content, triggers brute-force fallback
+		expectMatch: true,
+		minScore:    0.5,
+	},
 }
 
 func TestFindBestMatch(t *testing.T) {
@@ -174,6 +215,35 @@ func TestFindBestMatch_UTF8_Boundary(t *testing.T) {
 	}
 	if !utf8.ValidString(got) {
 		t.Errorf("expected valid UTF-8 slice, got invalid: %x", got)
+	}
+}
+
+func TestFindBestMatch_ExactBoundsAndFallbacks(t *testing.T) {
+	// Empty search and whitespace-only content must return exact zeros.
+	if s, e, score := findBestMatch("func main() {}", " \t\n "); s != 0 || e != 0 || score != 0 {
+		t.Errorf("whitespace search = (%d, %d, %f), want (0, 0, 0)", s, e, score)
+	}
+	if s, e, score := findBestMatch(" \t\n ", "abc"); s != 0 || e != 0 || score != 0 {
+		t.Errorf("whitespace content = (%d, %d, %f), want (0, 0, 0)", s, e, score)
+	}
+
+	// Search longer than content returns full content span with similarity score.
+	content := "short"
+	if s, e, score := findBestMatch(content, "short_longer"); s != 0 || e != len(content) || score <= 0 || score >= 1.0 {
+		t.Errorf("search > content = (%d, %d, %f), want (0, %d, 0<score<1)", s, e, score, len(content))
+	}
+
+	// Brute-force fallback on short search returns exact matched substring.
+	bfContent := "0000\na1b2c3\n9999"
+	s, e, score := findBestMatch(bfContent, "axbxcx")
+	if bfContent[s:e] != "a1b2c3" || score < 0.49 {
+		t.Errorf("brute-force match = %q (score %f), want %q", bfContent[s:e], score, "a1b2c3")
+	}
+
+	// Large content (>256 non-whitespace runes) with long search (>8 runes) and no matching seeds returns (0,0,0).
+	large := strings.Repeat("abcdefghij", 30)
+	if s, e, score := findBestMatch(large, "zzzzzzzzzz"); s != 0 || e != 0 || score != 0 {
+		t.Errorf("no-seed large content = (%d, %d, %f), want (0, 0, 0)", s, e, score)
 	}
 }
 

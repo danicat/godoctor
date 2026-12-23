@@ -39,6 +39,20 @@ func TestServer_RegistersExpectedTools(t *testing.T) {
 	}
 	defer func() { _ = clientSession.Close() }()
 
+	initRes := clientSession.InitializeResult()
+	if initRes == nil || initRes.ServerInfo == nil {
+		t.Fatal("InitializeResult() missing ServerInfo")
+	}
+	if initRes.ServerInfo.Name != "godoctor" {
+		t.Errorf("ServerInfo.Name = %q, want %q", initRes.ServerInfo.Name, "godoctor")
+	}
+	if initRes.ServerInfo.Version != "1.0.0-test" {
+		t.Errorf("ServerInfo.Version = %q, want %q", initRes.ServerInfo.Version, "1.0.0-test")
+	}
+	if initRes.Instructions != s.instructions {
+		t.Errorf("InitializeResult.Instructions mismatch")
+	}
+
 	res, err := clientSession.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)

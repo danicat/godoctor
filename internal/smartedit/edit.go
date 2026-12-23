@@ -42,9 +42,11 @@ func Handler(
 	req *mcp.CallToolRequest,
 	args SingleEditParams,
 ) (*mcp.CallToolResult, any, error) {
-	if strings.TrimSpace(args.Filename) == "" || !filepath.IsAbs(args.Filename) {
+	filename := strings.TrimSpace(args.Filename)
+	if !filepath.IsAbs(filename) {
 		return errorResult("filename is required and must be an absolute path"), nil, nil
 	}
+	args.Filename = filename
 
 	var session *mcp.ServerSession
 	if req != nil {

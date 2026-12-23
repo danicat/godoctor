@@ -9,7 +9,14 @@ import (
 
 func TestInstructions(t *testing.T) {
 	instr := server.Instructions()
-	expectedTools := []string{
+	requiredSections := []string{
+		"# GoDoctor tooling guide\n\n",
+		"MULTI-ROOT WORKSPACE ENVIRONMENT: Always use absolute paths",
+		"Relative paths (such as '.', './...', or 'main.go') will be rejected with an error.",
+		"Always pass the absolute path of the target workspace root or target files.",
+		"## Code editing\n",
+		"## Build and package management\n",
+		"## Testing and analytics\n",
 		"smart_edit",
 		"smart_build",
 		"read_docs",
@@ -18,14 +25,29 @@ func TestInstructions(t *testing.T) {
 		"selene",
 	}
 
-	for _, tool := range expectedTools {
-		if !strings.Contains(instr, tool) {
-			t.Errorf("server.Instructions() missing %s instruction", tool)
+	for _, want := range requiredSections {
+		if !strings.Contains(instr, want) {
+			t.Errorf("server.Instructions() missing %q", want)
 		}
+	}
+	if !strings.HasSuffix(instr, "\n") || strings.HasSuffix(instr, "\n\n") {
+		t.Errorf("server.Instructions() must end with exactly one trailing newline, got suffix %q", instr[max(0, len(instr)-4):])
 	}
 }
 
 func TestInstructionsForTools(t *testing.T) {
+	t.Run("Single tool filter", func(t *testing.T) {
+		instr := server.InstructionsForTools([]string{"smart_edit"})
+		if !strings.Contains(instr, "## Code editing\n") || !strings.Contains(instr, "smart_edit") {
+			t.Errorf("expected smart_edit section, got:\n%s", instr)
+		}
+		for _, omitted := range []string{"smart_build", "read_docs", "smart_test", "selene", "test_query", "## Build and package management", "## Testing and analytics"} {
+			if strings.Contains(instr, omitted) {
+				t.Errorf("unexpected %q in single-tool instructions:\n%s", omitted, instr)
+			}
+		}
+	})
+
 	t.Run("Subset of tools", func(t *testing.T) {
 		instr := server.InstructionsForTools([]string{"smart_edit", "read_docs"})
 		if !strings.Contains(instr, "smart_edit") {

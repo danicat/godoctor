@@ -835,3 +835,72 @@ func TestWriteAndVerify_RollbackFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestCommonAncestor_Boundaries(t *testing.T) {
+	if got := commonAncestor(nil); got != "" {
+		t.Errorf("commonAncestor(nil) = %q, want empty", got)
+	}
+
+	tmpDir := t.TempDir()
+	fooA := filepath.Join(tmpDir, "foo", "a.go")
+	foobarB := filepath.Join(tmpDir, "foobar", "b.go")
+	fooSubC := filepath.Join(tmpDir, "foo", "sub", "c.go")
+
+	// Sibling directories sharing a name prefix ("foo" vs "foobar") must resolve to tmpDir, not tmpDir/foo.
+	if got := commonAncestor([]string{fooA, foobarB}); got != tmpDir {
+		t.Errorf("commonAncestor(sibling prefix) = %q, want %q", got, tmpDir)
+	}
+
+	// True nested subdirectory stays under tmpDir/foo.
+	wantFoo := filepath.Join(tmpDir, "foo")
+	if got := commonAncestor([]string{fooA, fooSubC}); got != wantFoo {
+		t.Errorf("commonAncestor(nested) = %q, want %q", got, wantFoo)
+	}
+}
+
+func TestFindSuggestions_ExactDistance4Boundary(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcFile := filepath.Join(tmpDir, "calc.go")
+	if err := os.WriteFile(srcFile, []byte("package calc\n\nfunc Calculate() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Distance == 4 ("CalculateXXXX" vs "Calculate") must produce a suggestion.
+	dist4Err := srcFile + ":3:2: undeclared name: CalculateXXXX\n"
+	got4 := findSuggestions(context.Background(), dist4Err)
+	if !strings.Contains(got4, "Did you mean 'Calculate' instead of 'CalculateXXXX'?") {
+		t.Errorf("expected suggestion at exact distance 4, got: %q", got4)
+	}
+
+	// Distance == 5 ("CalculateXXXXX" vs "Calculate") must NOT produce a suggestion.
+	dist5Err := srcFile + ":3:2: undeclared name: CalculateXXXXX\n"
+	if got5 := findSuggestions(context.Background(), dist5Err); got5 != "" {
+		t.Errorf("expected no suggestion at distance 5, got: %q", got5)
+	}
+}
+
+func TestExtractASTSymbols_SkipsGoNamedDir(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmpDir, "subdir.go"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "README.txt"), []byte("not go"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(tmpDir, "real.go")
+	if err := os.WriteFile(srcFile, []byte("package p\n\nfunc RealSymbol() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	syms := extractASTSymbols(srcFile)
+	found := false
+	for _, s := range syms {
+		if s == "RealSymbol" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("extractASTSymbols() = %v, want RealSymbol", syms)
+	}
+}
