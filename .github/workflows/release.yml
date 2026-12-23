@@ -10,11 +10,14 @@ permissions:
 
 jobs:
   release:
-    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@v0.1.1
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@20899330d2f39bc2bed5fe01f0bbf10779791a11
     with:
       go-version: '1.26'
+      go-dir: '.'
       node-version: '22'
       cmd-path: ./cmd/godoctor
       binary-name: godoctor
+      ldflags: '-s -w -X main.version=${VERSION}'
       required-files: plugin.json,mcp_config.json,skills/godoctor/SKILL.md,assets/logo.svg,bin/launch.mjs
-      targets: darwin/arm64,darwin/amd64,linux/amd64,linux/arm64,windows/amd64,windows/arm64
+      targets: linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64
+      smoke-args: '--version'

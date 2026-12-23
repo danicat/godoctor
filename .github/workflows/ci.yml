@@ -3,13 +3,26 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'LICENSE'
+
+permissions:
+  contents: read
 
 jobs:
   ci:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@v0.1.1
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@20899330d2f39bc2bed5fe01f0bbf10779791a11
     with:
       go-version: '1.26'
-      node-version: '22'
+      go-dir: '.'
       check-launcher: true
       kit-ref: v0.1.1
