@@ -188,8 +188,16 @@ func TestExecuteEdits_TransactionBehaviors(t *testing.T) {
 		if !strings.Contains(string(got), "_ = 2") {
 			t.Errorf("expected target file to be updated, got:\n%s", string(got))
 		}
-		if _, err := os.Stat(target + " "); !os.IsNotExist(err) {
-			t.Errorf("expected no stray whitespace-suffixed file on disk")
+		entries, err := os.ReadDir(tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 {
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			t.Errorf("expected only go.mod and main.go in %s, got %v", tmpDir, names)
 		}
 	})
 
