@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danicat/godoctor/internal/safeshell"
 	"github.com/spf13/viper"
 )
 
@@ -29,6 +30,7 @@ const (
 	DefaultTestQueryDB      = ".godoctor/testquery.db"
 	DefaultWildcardPackages = "./..."
 	DefaultTestLevel        = "basic"
+	DefaultTransport        = "stdio"
 	DefaultOutputText       = "text"
 	DefaultFormatMarkdown   = "markdown"
 	DefaultFormatTable      = "table"
@@ -361,7 +363,7 @@ func defaultToolsConfig() ToolsConfig {
 func defaultServerConfig() ServerConfig {
 	return ServerConfig{
 		Name:      "godoctor",
-		Transport: "stdio",
+		Transport: DefaultTransport,
 		Logging: ServerLoggingConfig{
 			Level:            "info",
 			Format:           DefaultOutputText,
@@ -665,7 +667,7 @@ func (c *Config) normalize() {
 
 	// Server
 	if strings.TrimSpace(c.Server.Transport) == "" {
-		c.Server.Transport = "stdio"
+		c.Server.Transport = DefaultTransport
 	}
 
 	// SafeShell
@@ -760,6 +762,33 @@ func validateTools(tools ToolsConfig) error {
 		if tool.Timeout < 0 {
 			return fmt.Errorf("tool %q timeout cannot be negative: %v", name, tool.Timeout)
 		}
+		if err := validateDBPath(fmt.Sprintf("tools.%s.db_path", name), tool.DbPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDBPath(field, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if err := safeshell.Validate(trimmed); err != nil {
+		return fmt.Errorf("invalid %s %q: %w", field, raw, err)
+	}
+	for _, r := range trimmed {
+		if r < 32 || r == 127 {
+			return fmt.Errorf("invalid %s %q: contains control character %q", field, raw, r)
+		}
+	}
+	if !filepath.IsAbs(trimmed) && strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("invalid %s %q: relative path must not start with '-'", field, raw)
+	}
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("invalid %s %q: path traversal ('..') is not allowed", field, raw)
+		}
 	}
 	return nil
 }
@@ -850,6 +879,9 @@ func validateTestAndDocs(test TestConfig, docs DocsConfig, tq TestQueryConfig) e
 	if tq.BusyTimeout < 0 {
 		return fmt.Errorf("testquery.busy_timeout cannot be negative: %v", tq.BusyTimeout)
 	}
+	if err := validateDBPath("testquery.db_path", tq.DatabasePath); err != nil {
+		return err
+	}
 	switch strings.ToLower(tq.Format) {
 	case DefaultFormatTable, DefaultFormatJSON, "csv", "":
 	default:
@@ -867,7 +899,7 @@ func validateServerAndShell(cli CLIConfig, build BuildConfig, server ServerConfi
 		return errors.New("build timeout must be non-negative")
 	}
 	transport := strings.ToLower(strings.TrimSpace(server.Transport))
-	if transport != "" && transport != "stdio" {
+	if transport != "" && transport != DefaultTransport {
 		return fmt.Errorf("unsupported server.transport %q (only \"stdio\" is supported)", server.Transport)
 	}
 	if shell.CommandTimeout < 0 || shell.DefaultTimeout < 0 {
@@ -959,8 +991,8 @@ func (c *Config) GetLinterConfigPath(workspaceDir string) string {
 	return filepath.Join(workspaceDir, ".golangci.yml")
 }
 
-// GetTestQueryDBPath returns the resolved database path for testquery.db in the workspace.
-func (c *Config) GetTestQueryDBPath(workspaceDir string) string {
+// GetTestQueryDBPath returns the resolved database path for testquery.db confined inside workspaceDir.
+func (c *Config) GetTestQueryDBPath(workspaceDir string) (string, error) {
 	dbName := c.TestQuery.DatabasePath
 	if dbName == "" {
 		dbName = c.Tools.TestQuery.DbPath
@@ -968,10 +1000,7 @@ func (c *Config) GetTestQueryDBPath(workspaceDir string) string {
 	if dbName == "" {
 		dbName = DefaultTestQueryDB
 	}
-	if filepath.IsAbs(dbName) {
-		return dbName
-	}
-	return filepath.Join(workspaceDir, dbName)
+	return safeshell.ConfinePath(workspaceDir, dbName)
 }
 
 // GetSeleneWorkers returns the configured workers or runtime.GOMAXPROCS(0) if 0 or negative.
@@ -986,16 +1015,13 @@ func (c *Config) GetSeleneWorkers() int {
 	return workers
 }
 
-// GetSeleneDBPath returns the resolved database path for Selene testquery integration.
-func (c *Config) GetSeleneDBPath(workspaceDir string) string {
+// GetSeleneDBPath returns the resolved database path for Selene testquery integration confined inside workspaceDir.
+func (c *Config) GetSeleneDBPath(workspaceDir string) (string, error) {
 	if c == nil {
-		return filepath.Join(workspaceDir, DefaultTestQueryDB)
+		return safeshell.ConfinePath(workspaceDir, DefaultTestQueryDB)
 	}
 	if c.Tools.Selene.DbPath != "" {
-		if filepath.IsAbs(c.Tools.Selene.DbPath) {
-			return c.Tools.Selene.DbPath
-		}
-		return filepath.Join(workspaceDir, c.Tools.Selene.DbPath)
+		return safeshell.ConfinePath(workspaceDir, c.Tools.Selene.DbPath)
 	}
 	return c.GetTestQueryDBPath(workspaceDir)
 }

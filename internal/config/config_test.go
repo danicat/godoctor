@@ -901,32 +901,82 @@ func TestGetLinterConfigPath(t *testing.T) {
 
 func TestGetTestQueryDBPath(t *testing.T) {
 	ws := t.TempDir()
-	wantDefault := filepath.Join(ws, ".godoctor", "testquery.db")
-	wantTool := filepath.Join(ws, "custom_tool.db")
+	realWS, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	wantDefault := filepath.Join(realWS, ".godoctor", "testquery.db")
+	wantTool := filepath.Join(realWS, "custom_tool.db")
 
 	cfg := NewDefaultConfig()
 	cfg.TestQuery.DatabasePath = ".godoctor/testquery.db"
-	dbPath := cfg.GetTestQueryDBPath(ws)
-	if dbPath != wantDefault {
-		t.Errorf("expected %q, got %q", wantDefault, dbPath)
+	dbPath, err := cfg.GetTestQueryDBPath(ws)
+	if err != nil || dbPath != wantDefault {
+		t.Errorf("expected (%q, nil), got (%q, %v)", wantDefault, dbPath, err)
 	}
 
 	cfg.TestQuery.DatabasePath = ""
 	cfg.Tools.TestQuery.DbPath = "custom_tool.db"
-	if toolDB := cfg.GetTestQueryDBPath(ws); toolDB != wantTool {
-		t.Errorf("expected %q, got %q", wantTool, toolDB)
+	if toolDB, err := cfg.GetTestQueryDBPath(ws); err != nil || toolDB != wantTool {
+		t.Errorf("expected (%q, nil), got (%q, %v)", wantTool, toolDB, err)
 	}
 
 	cfg.TestQuery.DatabasePath = ""
 	cfg.Tools.TestQuery.DbPath = ""
-	if fallbackDB := cfg.GetTestQueryDBPath(ws); fallbackDB != wantDefault {
-		t.Errorf("expected %q, got %q", wantDefault, fallbackDB)
+	if fallbackDB, err := cfg.GetTestQueryDBPath(ws); err != nil || fallbackDB != wantDefault {
+		t.Errorf("expected (%q, nil), got (%q, %v)", wantDefault, fallbackDB, err)
 	}
 
-	absCustomDB := filepath.Join(t.TempDir(), "var", "data", "custom.db")
-	cfg.TestQuery.DatabasePath = absCustomDB
-	if absDB := cfg.GetTestQueryDBPath(ws); absDB != absCustomDB {
-		t.Errorf("expected %q, got %q", absCustomDB, absDB)
+	absInsideDB := filepath.Join(realWS, "var", "data", "custom.db")
+	cfg.TestQuery.DatabasePath = absInsideDB
+	if absDB, err := cfg.GetTestQueryDBPath(ws); err != nil || absDB != absInsideDB {
+		t.Errorf("expected (%q, nil), got (%q, %v)", absInsideDB, absDB, err)
+	}
+
+	// Security regression: paths escaping workspace must fail fast.
+	for _, escape := range []string{
+		"../../escape.db",
+		filepath.Join(t.TempDir(), "outside.db"),
+		"-leading-dash.db",
+	} {
+		cfg.TestQuery.DatabasePath = escape
+		if got, err := cfg.GetTestQueryDBPath(ws); err == nil {
+			t.Errorf("expected error for escaping db_path %q, got %q", escape, got)
+		}
+	}
+}
+
+func TestConfigValidate_Security_DBPathTraversalRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*Config)
+	}{
+		{
+			name:  "testquery.db_path traversal",
+			setup: func(c *Config) { c.TestQuery.DatabasePath = "../../evil.db" },
+		},
+		{
+			name:  "tools.testquery.db_path traversal",
+			setup: func(c *Config) { c.Tools.TestQuery.DbPath = `..\..\evil.db` },
+		},
+		{
+			name:  "tools.selene.db_path traversal",
+			setup: func(c *Config) { c.Tools.Selene.DbPath = "../outside.db" },
+		},
+		{
+			name:  "leading dash db_path",
+			setup: func(c *Config) { c.TestQuery.DatabasePath = "-evil.db" },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewDefaultConfig()
+			tc.setup(cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected Validate() error for %s, got nil", tc.name)
+			}
+		})
 	}
 }
 
@@ -965,17 +1015,27 @@ func TestSeleneConfigHelpers(t *testing.T) {
 
 	// DB path resolution
 	ws := t.TempDir()
-	wantDefault := filepath.Join(ws, ".godoctor", "testquery.db")
-	dbPath := cfg.GetSeleneDBPath(ws)
-	if dbPath != wantDefault {
-		t.Errorf("expected %q, got %q", wantDefault, dbPath)
+	realWS, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	wantDefault := filepath.Join(realWS, ".godoctor", "testquery.db")
+	dbPath, err := cfg.GetSeleneDBPath(ws)
+	if err != nil || dbPath != wantDefault {
+		t.Errorf("expected (%q, nil), got (%q, %v)", wantDefault, dbPath, err)
 	}
 
 	// Custom db_path in tools.selene
 	cfg.Tools.Selene.DbPath = "custom_selene.db"
-	wantCustom := filepath.Join(ws, "custom_selene.db")
-	if dbPath := cfg.GetSeleneDBPath(ws); dbPath != wantCustom {
-		t.Errorf("expected %q, got %q", wantCustom, dbPath)
+	wantCustom := filepath.Join(realWS, "custom_selene.db")
+	if dbPath, err := cfg.GetSeleneDBPath(ws); err != nil || dbPath != wantCustom {
+		t.Errorf("expected (%q, nil), got (%q, %v)", wantCustom, dbPath, err)
+	}
+
+	// Escaping db_path in tools.selene must be rejected
+	cfg.Tools.Selene.DbPath = "../../escape_selene.db"
+	if got, err := cfg.GetSeleneDBPath(ws); err == nil {
+		t.Errorf("expected error for escaping selene db_path, got %q", got)
 	}
 
 	// Disable compat

@@ -98,8 +98,11 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 	}
 
 	pkgs := args.Packages
-	if pkgs == "" {
+	if strings.TrimSpace(pkgs) == "" {
 		pkgs = allPackagesPattern
+	}
+	if err := safeshell.ValidatePackagePatterns(parsePackages(pkgs)); err != nil {
+		return result(err.Error(), true), nil, nil
 	}
 
 	level := strings.ToLower(strings.TrimSpace(args.Level))
@@ -147,6 +150,11 @@ func runFastLevel(ctx context.Context, workspaceDir, pkgs, runFilter string, sb 
 	sb.WriteString("### ⚡ Fast Test Pass\n\n")
 
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("❌ **Tests Failed**\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
 	testArgs := make([]string, 0, 3+len(pkgList))
 	testArgs = append(testArgs, "test", "-v")
 	if runFilter != "" {
@@ -190,6 +198,11 @@ func runBasicLevel(
 	}
 
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("❌ **Tests Failed**\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
 	testArgs := make([]string, 0, 4+len(pkgList))
 	testArgs = append(testArgs, "test", "-v", "-coverprofile="+covFile)
 	if runFilter != "" {
@@ -232,6 +245,11 @@ func runBenchmarkLevel(ctx context.Context, workspaceDir, pkgs, runFilter string
 	}
 
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("❌ **Benchmark Execution Failed**\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
 	benchArgs := make([]string, 0, 4+len(pkgList))
 	benchArgs = append(benchArgs, "test", "-bench="+benchPattern, "-benchmem", "-run=NONE")
 	benchArgs = append(benchArgs, pkgList...)
@@ -364,8 +382,15 @@ func syncTestQueryDB(ctx context.Context, workspaceDir, pkgs string, cfg *config
 			return
 		}
 	}
-	absDBPath := cfg.GetTestQueryDBPath(workspaceDir)
-	relDBPath, err := filepath.Rel(workspaceDir, absDBPath)
+	absDBPath, err := cfg.GetTestQueryDBPath(workspaceDir)
+	if err != nil {
+		return
+	}
+	relRoot := workspaceDir
+	if realWS, evalErr := filepath.EvalSymlinks(workspaceDir); evalErr == nil {
+		relRoot = realWS
+	}
+	relDBPath, err := filepath.Rel(relRoot, absDBPath)
 	dbTarget := absDBPath
 	if err == nil && !strings.HasPrefix(relDBPath, "..") {
 		dbTarget = relDBPath

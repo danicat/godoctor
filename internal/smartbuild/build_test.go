@@ -195,6 +195,11 @@ func TestHandler_OutputTarget(t *testing.T) {
 	CommandRunner = runner
 
 	dir := t.TempDir()
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOut := filepath.Join(realDir, "bin", "godoctor")
 	res, _, err := Handler(context.Background(), nil, Params{
 		Dir:    dir,
 		Output: "bin/godoctor",
@@ -209,14 +214,15 @@ func TestHandler_OutputTarget(t *testing.T) {
 	calls := runner.getCalls()
 	var foundBuildWithO bool
 	for _, call := range calls {
-		if call.Name == "go" && len(call.Args) >= 3 &&
-			call.Args[0] == "build" && call.Args[1] == "-o" && call.Args[2] == "bin/godoctor" {
+		if call.Name == "go" && len(call.Args) >= 5 &&
+			call.Args[0] == "build" && call.Args[1] == "-o" &&
+			call.Args[2] == wantOut && call.Args[3] == "--" {
 			foundBuildWithO = true
 			break
 		}
 	}
 	if !foundBuildWithO {
-		t.Errorf("Expected go build -o bin/godoctor in calls, got: %+v", calls)
+		t.Errorf("Expected go build -o %s -- in calls, got: %+v", wantOut, calls)
 	}
 }
 
@@ -464,8 +470,9 @@ func TestRunBuild_MultiplePackages(t *testing.T) {
 		t.Fatal("expected runner calls")
 	}
 	lastCall := calls[len(calls)-1]
-	if len(lastCall.Args) != 3 || lastCall.Args[0] != "build" || lastCall.Args[1] != "./cmd/..." || lastCall.Args[2] != "./pkg/..." {
-		t.Errorf("expected build args with spread packages, got: %v", lastCall.Args)
+	if len(lastCall.Args) != 4 || lastCall.Args[0] != "build" || lastCall.Args[1] != "--" ||
+		lastCall.Args[2] != "./cmd/..." || lastCall.Args[3] != "./pkg/..." {
+		t.Errorf("expected build args with -- and spread packages, got: %v", lastCall.Args)
 	}
 }
 
@@ -546,8 +553,8 @@ func TestRunAutoFix_Failures(t *testing.T) {
 	if calls[0].String() != "go mod tidy" {
 		t.Errorf("expected first call 'go mod tidy', got %q", calls[0].String())
 	}
-	if calls[1].String() != "modernize -fix ./..." {
-		t.Errorf("expected second call 'modernize -fix ./...', got %q", calls[1].String())
+	if calls[1].String() != "modernize -fix -- ./..." {
+		t.Errorf("expected second call 'modernize -fix -- ./...', got %q", calls[1].String())
 	}
 	if calls[2].String() != "gofmt -w ." {
 		t.Errorf("expected third call 'gofmt -w .', got %q", calls[2].String())
@@ -591,8 +598,8 @@ func TestRunAutoFix_ModernizeExitStatus3(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("expected 3 autofix calls (tidy, modernize, gofmt), got %d: %v", len(calls), calls)
 	}
-	if calls[1].String() != "modernize -fix ./..." {
-		t.Errorf("expected modernize call 'modernize -fix ./...', got %q", calls[1].String())
+	if calls[1].String() != "modernize -fix -- ./..." {
+		t.Errorf("expected modernize call 'modernize -fix -- ./...', got %q", calls[1].String())
 	}
 
 	if strings.Contains(out, "FAILED") {
@@ -623,8 +630,8 @@ func TestRunDeadcodePhase_Clean(t *testing.T) {
 	out := sb.String()
 
 	calls := runner.getCalls()
-	if len(calls) != 1 || calls[0].String() != "deadcode ./..." {
-		t.Errorf("expected single deadcode call 'deadcode ./...', got: %v", calls)
+	if len(calls) != 1 || calls[0].String() != "deadcode -- ./..." {
+		t.Errorf("expected single deadcode call 'deadcode -- ./...', got: %v", calls)
 	}
 	if !strings.Contains(out, "No unreachable code found") {
 		t.Errorf("expected clean deadcode report, got:\n%s", out)
@@ -689,7 +696,7 @@ func TestSyncTestQueryDB_LookPathTestQuery(t *testing.T) {
 
 	cfg := config.NewDefaultConfig()
 	var sb strings.Builder
-	syncTestQueryDB(context.Background(), "/workspace", "./...", cfg, &sb)
+	syncTestQueryDB(context.Background(), t.TempDir(), "./...", cfg, &sb)
 
 	calls := runner.getCalls()
 	if len(calls) != 1 {
@@ -717,7 +724,7 @@ func TestSyncTestQueryDB_LookPathTQ(t *testing.T) {
 
 	cfg := config.NewDefaultConfig()
 	var sb strings.Builder
-	syncTestQueryDB(context.Background(), "/workspace", "./pkg/...", cfg, &sb)
+	syncTestQueryDB(context.Background(), t.TempDir(), "./pkg/...", cfg, &sb)
 
 	calls := runner.getCalls()
 	if len(calls) != 1 {
@@ -743,7 +750,7 @@ func TestSyncTestQueryDB_Missing(t *testing.T) {
 
 	cfg := config.NewDefaultConfig()
 	var sb strings.Builder
-	syncTestQueryDB(context.Background(), "/workspace", "./...", cfg, &sb)
+	syncTestQueryDB(context.Background(), t.TempDir(), "./...", cfg, &sb)
 
 	calls := runner.getCalls()
 	if len(calls) != 0 {
@@ -909,7 +916,7 @@ func TestRunLinterPhase_Pass(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 lint call, got %d: %v", len(calls), calls)
 	}
-	wantArgs := []string{"run", "-c", cfgPath, "./pkg1", "./pkg2"}
+	wantArgs := []string{"run", "-c", cfgPath, "--", "./pkg1", "./pkg2"}
 	if calls[0].Name != "golangci-lint" || len(calls[0].Args) != len(wantArgs) {
 		t.Fatalf("unexpected lint call: %v, want golangci-lint %v", calls[0], wantArgs)
 	}
@@ -981,7 +988,7 @@ func TestRunTestsPhase_PassWithCoverage(t *testing.T) {
 
 	cfg := config.NewDefaultConfig()
 	var sb strings.Builder
-	err := runTestsPhase(context.Background(), "/workspace", "./pkg1 ./pkg2", cfg, &sb)
+	err := runTestsPhase(context.Background(), t.TempDir(), "./pkg1 ./pkg2", cfg, &sb)
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -1135,5 +1142,135 @@ func TestHandler_Phases_LinterFailureAborts(t *testing.T) {
 	}
 	if !sawLint {
 		t.Errorf("expected golangci-lint call, got: %v", runner.getCalls())
+	}
+}
+
+func TestHandler_Security_FlagInjectionRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	payloads := []string{
+		"-toolexec=/bin/sh",
+		"./..., -toolexec=id",
+		"-modfile=/tmp/evil.mod ./...",
+		"--help",
+	}
+
+	for _, pkgs := range payloads {
+		t.Run(pkgs, func(t *testing.T) {
+			runner := &mockRunner{}
+			CommandRunner = runner
+
+			res, _, err := Handler(context.Background(), nil, Params{
+				Dir:      t.TempDir(),
+				Packages: pkgs,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError {
+				t.Fatalf("expected security rejection for packages %q, got success", pkgs)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(text, "must not start with '-'") {
+				t.Errorf("expected flag-injection error, got: %q", text)
+			}
+			if len(runner.getCalls()) != 0 {
+				t.Errorf("expected 0 subprocess calls on rejected packages %q, got: %v", pkgs, runner.getCalls())
+			}
+		})
+	}
+}
+
+func TestHandler_Security_OutputPathTraversalRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	ws := t.TempDir()
+	outside := t.TempDir()
+
+	badOutputs := []string{
+		"../escape-bin",
+		filepath.Join("sub", "..", "..", "escape-bin"),
+		filepath.Join(outside, "pwn.bin"),
+		"-evil-output",
+	}
+
+	for _, outPath := range badOutputs {
+		t.Run(outPath, func(t *testing.T) {
+			runner := &mockRunner{}
+			CommandRunner = runner
+
+			res, _, err := Handler(context.Background(), nil, Params{
+				Dir:    ws,
+				Output: outPath,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError {
+				t.Fatalf("expected output confinement rejection for %q", outPath)
+			}
+			if len(runner.getCalls()) != 0 {
+				t.Errorf("expected 0 subprocess calls on rejected output %q, got: %v", outPath, runner.getCalls())
+			}
+		})
+	}
+
+	// Symlink escaping workspace root must also be rejected.
+	escapeLink := filepath.Join(ws, "out_link")
+	if err := os.Symlink(outside, escapeLink); err == nil {
+		runner := &mockRunner{}
+		CommandRunner = runner
+
+		res, _, err := Handler(context.Background(), nil, Params{
+			Dir:    ws,
+			Output: filepath.Join("out_link", "pwn.bin"),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.IsError {
+			t.Fatalf("expected symlink escape output to be rejected")
+		}
+		if len(runner.getCalls()) != 0 {
+			t.Errorf("expected 0 subprocess calls on symlink escape, got: %v", runner.getCalls())
+		}
+	}
+}
+
+func TestSyncTestQueryDB_Security_PathTraversalRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	ws := t.TempDir()
+	outsideDir := t.TempDir()
+	victim := filepath.Join(outsideDir, "important.db")
+	if err := os.WriteFile(victim, []byte("keep-me"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+
+	for _, badPath := range []string{"../../escape.db", victim} {
+		runner := &mockRunner{}
+		CommandRunner = runner
+
+		cfg := config.NewDefaultConfig()
+		cfg.Features.TestQuerySync = true
+		cfg.TestQuery.DatabasePath = badPath
+
+		var sb strings.Builder
+		syncTestQueryDB(context.Background(), ws, "./...", cfg, &sb)
+
+		if len(runner.getCalls()) != 0 {
+			t.Errorf("expected 0 testquery calls for escaping db_path %q, got %v", badPath, runner.getCalls())
+		}
+		if !strings.Contains(sb.String(), "invalid db_path") {
+			t.Errorf("expected invalid db_path warning for %q, got %q", badPath, sb.String())
+		}
+	}
+
+	// Ensure victim file outside workspace was never deleted.
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("outside victim file should still exist: %v", err)
 	}
 }

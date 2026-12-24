@@ -88,6 +88,7 @@ func makeTreeWritable(dir string) {
 				childRel = filepath.Join(rel, entry.Name())
 			}
 			if entry.IsDir() {
+				// #nosec G302 -- Directory requires owner execute bit (0700) to traverse and remove read-only temp subtrees
 				_ = root.Chmod(childRel, 0o700)
 				walk(childRel)
 			} else {

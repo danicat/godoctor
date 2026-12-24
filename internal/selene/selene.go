@@ -180,18 +180,24 @@ func BuildArgsWithOptions(workspaceDir string, pkgList []string, cfg *config.Con
 		args = append(args, flagVerbose)
 	}
 
-	// 6. TestQuery compatibility: pass --db <path> if enabled.
+	// 6. TestQuery compatibility: pass --db <path> if enabled and confined inside workspaceDir.
 	if !hasFlag(args, flagDB, flagDoubleDB) && cfg.IsSeleneTestQueryCompat() {
-		dbPath := cfg.GetSeleneDBPath(workspaceDir)
-		relDB, err := filepath.Rel(workspaceDir, dbPath)
-		if err == nil && !strings.HasPrefix(relDB, "..") {
-			args = append(args, flagDoubleDB, relDB)
-		} else {
-			args = append(args, flagDoubleDB, dbPath)
+		if dbPath, dbErr := cfg.GetSeleneDBPath(workspaceDir); dbErr == nil {
+			relRoot := workspaceDir
+			if realWS, evalErr := filepath.EvalSymlinks(workspaceDir); evalErr == nil {
+				relRoot = realWS
+			}
+			relDB, err := filepath.Rel(relRoot, dbPath)
+			if err == nil && !strings.HasPrefix(relDB, "..") {
+				args = append(args, flagDoubleDB, relDB)
+			} else {
+				args = append(args, flagDoubleDB, dbPath)
+			}
 		}
 	}
 
-	// 7. Target packages.
+	// 7. Target packages (terminated with -- so package patterns are never parsed as flags).
+	args = append(args, "--")
 	args = append(args, pkgList...)
 	return args
 }
@@ -228,6 +234,14 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 		pkgs = defaultPackages
 	}
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		return errorResult(err.Error()), nil, nil
+	}
+	if cfg.IsSeleneTestQueryCompat() && !hasFlag(cfg.Tools.Selene.Args, flagDB, flagDoubleDB) {
+		if _, dbErr := cfg.GetSeleneDBPath(absDir); dbErr != nil {
+			return errorResult(fmt.Sprintf("invalid selene db_path: %v", dbErr)), nil, nil
+		}
+	}
 
 	seleneCmd := cfg.Tools.Selene.Command
 	if seleneCmd == "" {

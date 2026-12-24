@@ -154,17 +154,26 @@ func resolveBinaryCommand() string {
 func configureMCPServer(configPath, binCommand string) error {
 	cleanConfigPath := filepath.Clean(configPath)
 	configDir := filepath.Clean(filepath.Dir(cleanConfigPath))
+	configName := filepath.Base(cleanConfigPath)
+	if configName == "" || configName == "." || configName == string(filepath.Separator) {
+		return fmt.Errorf("invalid config path %q", configPath)
+	}
 	if err := os.MkdirAll(configDir, 0750); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", configDir, err)
 	}
 
+	dirRoot, err := os.OpenRoot(configDir)
+	if err != nil {
+		return fmt.Errorf("failed to open config directory %s: %w", configDir, err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+
 	var root map[string]any
-	data, err := os.ReadFile(cleanConfigPath)
+	data, err := dirRoot.ReadFile(configName)
 	if err == nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &root); err != nil {
-			// Backup corrupted config
-			backupConfigPath := filepath.Clean(configPath + ".bak")
-			_ = os.WriteFile(backupConfigPath, data, 0600)
+			// Backup corrupted config safely inside configDir
+			_ = dirRoot.WriteFile(configName+".bak", data, 0600)
 			root = make(map[string]any)
 		}
 	} else {
@@ -190,7 +199,7 @@ func configureMCPServer(configPath, binCommand string) error {
 	}
 	formatted = append(formatted, '\n')
 
-	return os.WriteFile(cleanConfigPath, formatted, 0600)
+	return dirRoot.WriteFile(configName, formatted, 0600)
 }
 
 // unpackSkills writes embedded skills from skills.FS into targetDir.

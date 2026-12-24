@@ -115,9 +115,21 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 			pkgs = allPackagesPattern
 		}
 	}
+	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		return result(err.Error(), true), nil, nil
+	}
+
 	output := strings.TrimSpace(args.Output)
 	if output == "" && cfg.Build.Output != "" {
-		output = cfg.Build.Output
+		output = strings.TrimSpace(cfg.Build.Output)
+	}
+	if output != "" {
+		confinedOut, err := safeshell.ConfinePath(workspaceDir, output)
+		if err != nil {
+			return result(fmt.Sprintf("invalid output path: %v", err), true), nil, nil
+		}
+		output = confinedOut
 	}
 
 	var sb strings.Builder
@@ -205,12 +217,17 @@ func runModernizeStep(ctx context.Context, workspaceDir, pkgs string, cfg *confi
 	}
 
 	pkgList := parsePackages(pkgs)
-	modArgs := make([]string, 0, len(cfg.Tools.Modernize.Args)+len(pkgList)+1)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		fmt.Fprintf(sb, "  - ❌ Go Modernizer: FAILED (%v)\n", err)
+		return
+	}
+	modArgs := make([]string, 0, len(cfg.Tools.Modernize.Args)+len(pkgList)+2)
 	if len(cfg.Tools.Modernize.Args) > 0 {
 		modArgs = append(modArgs, cfg.Tools.Modernize.Args...)
 	} else {
 		modArgs = append(modArgs, "-fix")
 	}
+	modArgs = append(modArgs, "--")
 	modArgs = append(modArgs, pkgList...)
 
 	out, err := CommandRunner.RunWithOutput(ctx, workspaceDir, modCmd, modArgs...)
@@ -243,10 +260,22 @@ func runFormatStep(ctx context.Context, workspaceDir string, sb *strings.Builder
 func runBuild(ctx context.Context, workspaceDir, pkgs, output string, sb *strings.Builder) error {
 	sb.WriteString("### 🛠  Build: ")
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("❌ FAILED\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
 	buildArgs := []string{cmdBuild}
 	if output != "" {
-		buildArgs = append(buildArgs, "-o", output)
+		confinedOut, err := safeshell.ConfinePath(workspaceDir, output)
+		if err != nil {
+			sb.WriteString("❌ FAILED\n\n")
+			sb.WriteString(formatOutput(err.Error()))
+			return err
+		}
+		buildArgs = append(buildArgs, "-o", confinedOut)
 	}
+	buildArgs = append(buildArgs, "--")
 	buildArgs = append(buildArgs, pkgList...)
 	buildOut, buildErr := CommandRunner.RunWithOutput(ctx, workspaceDir, "go", buildArgs...)
 	if buildErr != nil {
@@ -275,6 +304,11 @@ func runTestsPhase(ctx context.Context, workspaceDir, pkgs string, cfg *config.C
 	}()
 
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("❌ FAILED\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
 	testArgs := make([]string, 0, 3+len(pkgList))
 	testArgs = append(testArgs, "test", "-v", "-coverprofile="+covFile)
 	testArgs = append(testArgs, pkgList...)
@@ -322,7 +356,14 @@ func runDeadcodePhase(ctx context.Context, workspaceDir, pkgs string, cfg *confi
 	}
 
 	pkgList := parsePackages(pkgs)
-	deadOut, deadErr := CommandRunner.RunWithOutput(ctx, workspaceDir, deadCmd, pkgList...)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		fmt.Fprintf(sb, "❌ FAILED (%v)\n\n", err)
+		return
+	}
+	deadArgs := make([]string, 0, 1+len(pkgList))
+	deadArgs = append(deadArgs, "--")
+	deadArgs = append(deadArgs, pkgList...)
+	deadOut, deadErr := CommandRunner.RunWithOutput(ctx, workspaceDir, deadCmd, deadArgs...)
 	if deadErr != nil {
 		fmt.Fprintf(sb, "❌ FAILED (%v)\n\n", deadErr)
 		if trimmed := strings.TrimSpace(deadOut); trimmed != "" {
@@ -355,8 +396,16 @@ func syncTestQueryDB(ctx context.Context, workspaceDir, pkgs string, cfg *config
 			return
 		}
 	}
-	absDBPath := cfg.GetTestQueryDBPath(workspaceDir)
-	relDBPath, err := filepath.Rel(workspaceDir, absDBPath)
+	absDBPath, err := cfg.GetTestQueryDBPath(workspaceDir)
+	if err != nil {
+		fmt.Fprintf(sb, "*TestQuery sync skipped (invalid db_path: %v)*\n\n", err)
+		return
+	}
+	relRoot := workspaceDir
+	if realWS, evalErr := filepath.EvalSymlinks(workspaceDir); evalErr == nil {
+		relRoot = realWS
+	}
+	relDBPath, err := filepath.Rel(relRoot, absDBPath)
 	dbTarget := absDBPath
 	if err == nil && !strings.HasPrefix(relDBPath, "..") {
 		dbTarget = relDBPath
@@ -495,11 +544,17 @@ func runLinterPhase(ctx context.Context, workspaceDir, pkgs string, cfg *config.
 	}
 
 	pkgList := parsePackages(pkgs)
-	lintArgs := make([]string, 0, 3+len(pkgList))
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		sb.WriteString("⚠️ ISSUES FOUND\n\n")
+		sb.WriteString(formatOutput(err.Error()))
+		return err
+	}
+	lintArgs := make([]string, 0, 4+len(pkgList))
 	lintArgs = append(lintArgs, cmdRun)
 	if configPath != "" {
 		lintArgs = append(lintArgs, "-c", configPath)
 	}
+	lintArgs = append(lintArgs, "--")
 	lintArgs = append(lintArgs, pkgList...)
 
 	fmt.Fprintf(sb, "(using `%s`) ", lintCmd)

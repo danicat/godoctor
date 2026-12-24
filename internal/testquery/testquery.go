@@ -103,7 +103,10 @@ func Handler(ctx context.Context, req *mcp.CallToolRequest, args Params) (*mcp.C
 		return errorResult(err.Error()), nil, nil
 	}
 
-	relDBPath, absDBPath := resolveDBPath(absDir, cfg)
+	relDBPath, absDBPath, err := resolveDBPath(absDir, cfg)
+	if err != nil {
+		return errorResult(fmt.Sprintf("invalid database path: %v", err)), nil, nil
+	}
 
 	if args.Rebuild || !fileExists(absDBPath) {
 		if errRes := buildDB(ctx, absDir, args, relDBPath, absDBPath, tqCmd); errRes != nil {
@@ -123,33 +126,54 @@ func validateParams(_ *mcp.CallToolRequest, args Params) (string, error) {
 		return "", fmt.Errorf("dir is required and must be an absolute path")
 	}
 
+	if strings.TrimSpace(args.Pkg) != "" {
+		if err := safeshell.ValidatePackagePattern(args.Pkg); err != nil {
+			return "", err
+		}
+	}
+
 	return filepath.Clean(args.Dir), nil
 }
 
-func resolveDBPath(absDir string, cfg *config.Config) (string, string) {
+func resolveDBPath(absDir string, cfg *config.Config) (string, string, error) {
 	preferredRel := filepath.Join(defaultDBDir, dbFile)
 	preferredAbs := filepath.Join(absDir, preferredRel)
 
+	candidate := ""
 	if cfg != nil && cfg.TestQuery.DatabasePath != "" &&
 		cfg.TestQuery.DatabasePath != config.DefaultTestQueryDB &&
 		cfg.TestQuery.DatabasePath != preferredRel {
-		dbPath := cfg.TestQuery.DatabasePath
-		if filepath.IsAbs(dbPath) {
-			return dbPath, dbPath
+		candidate = cfg.TestQuery.DatabasePath
+	} else if cfg != nil && cfg.Tools.TestQuery.DbPath != "" &&
+		cfg.Tools.TestQuery.DbPath != config.DefaultTestQueryDB &&
+		cfg.Tools.TestQuery.DbPath != preferredRel {
+		candidate = cfg.Tools.TestQuery.DbPath
+	}
+
+	if candidate != "" {
+		confinedAbs, err := safeshell.ConfinePath(absDir, candidate)
+		if err != nil {
+			return "", "", err
 		}
-		return dbPath, filepath.Join(absDir, dbPath)
+		if filepath.IsAbs(candidate) {
+			return confinedAbs, confinedAbs, nil
+		}
+		return filepath.Clean(candidate), confinedAbs, nil
 	}
 
-	if fileExists(preferredAbs) {
-		return preferredRel, preferredAbs
+	selectedRel := preferredRel
+	if !fileExists(preferredAbs) {
+		legacyPath := filepath.Join(absDir, legacyDBFile)
+		if fileExists(legacyPath) {
+			selectedRel = legacyDBFile
+		}
 	}
 
-	legacyPath := filepath.Join(absDir, legacyDBFile)
-	if fileExists(legacyPath) {
-		return legacyDBFile, legacyPath
+	confinedAbs, err := safeshell.ConfinePath(absDir, selectedRel)
+	if err != nil {
+		return "", "", err
 	}
-
-	return preferredRel, preferredAbs
+	return selectedRel, confinedAbs, nil
 }
 
 func resolveTQCommand(cfg *config.Config, runner Runner) (string, error) {

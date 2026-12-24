@@ -628,6 +628,7 @@ func TestBuildArgs(t *testing.T) {
 		expected := []string{
 			"-workers", wantWorkers,
 			"--db", filepath.Join(".godoctor", "testquery.db"),
+			"--",
 			"./...",
 		}
 		if strings.Join(args, " ") != strings.Join(expected, " ") {
@@ -643,6 +644,7 @@ func TestBuildArgs(t *testing.T) {
 		expected := []string{
 			"-workers", "2",
 			"--db", filepath.Join("custom", "test.db"),
+			"--",
 			"./pkg",
 		}
 		if strings.Join(args, " ") != strings.Join(expected, " ") {
@@ -719,5 +721,50 @@ assertion failure: expected exit status 0, got 1`
 	got := filterNoise(input)
 	if got != expected {
 		t.Errorf("expected filtered noise:\n%s\ngot:\n%s", expected, got)
+	}
+}
+
+func TestHandler_Security_FlagInjectionRejected(t *testing.T) {
+	withStubDiskSpace(t, 10*DefaultMinFreeDiskBytes, nil)
+
+	payloads := []string{"-toolexec=/bin/sh", "-output=/etc", "./..., -workers=99"}
+	for _, pkgs := range payloads {
+		t.Run(pkgs, func(t *testing.T) {
+			mock := &mockRunner{
+				lookPaths: map[string]string{toolName: "/usr/bin/selene"},
+			}
+			withMockRunner(t, mock)
+
+			res, _, err := Handler(context.Background(), nil, Params{
+				Dir:      t.TempDir(),
+				Packages: pkgs,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError {
+				t.Fatalf("expected security rejection for packages %q", pkgs)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(text, "must not start with '-'") {
+				t.Errorf("expected flag-injection error, got: %q", text)
+			}
+			if len(mock.calls) != 0 {
+				t.Errorf("expected 0 subprocess calls, got: %v", mock.calls)
+			}
+		})
+	}
+}
+
+func TestBuildArgs_Security_EscapingDBPathOmitted(t *testing.T) {
+	ws := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "escape.db")
+	for _, bad := range []string{"../../escape.db", outside} {
+		cfg := config.NewDefaultConfig()
+		cfg.Tools.Selene.DbPath = bad
+		args := BuildArgs(ws, []string{"./..."}, cfg)
+		if hasFlag(args, flagDB, flagDoubleDB) {
+			t.Errorf("expected escaping db_path %q to be omitted from selene args, got %v", bad, args)
+		}
 	}
 }

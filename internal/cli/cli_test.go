@@ -342,10 +342,10 @@ func TestEnsureUnixToolPath(t *testing.T) {
 	tmpHome := t.TempDir()
 	goBin := filepath.Join(tmpHome, "go", "bin")
 	brewBin := filepath.Join(tmpHome, "homebrew", "bin")
-	if err := os.MkdirAll(goBin, 0o755); err != nil {
+	if err := os.MkdirAll(goBin, 0o750); err != nil {
 		t.Fatalf("mkdir go/bin: %v", err)
 	}
-	if err := os.MkdirAll(brewBin, 0o755); err != nil {
+	if err := os.MkdirAll(brewBin, 0o750); err != nil {
 		t.Fatalf("mkdir homebrew/bin: %v", err)
 	}
 
@@ -405,24 +405,30 @@ func TestRun_Call_Build_OutputTarget(t *testing.T) {
 	smartbuild.CommandRunner = runner
 
 	tmpDir := t.TempDir()
+	realTmpDir, err := filepath.EvalSymlinks(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOut := filepath.Join(realTmpDir, "bin", "jsonbin")
 	_ = os.WriteFile(filepath.Clean(filepath.Join(tmpDir, ".golangci.yml")), []byte("linters:\n  enable:\n    - errcheck\n"), 0600)
 
 	var stdout, stderr bytes.Buffer
 	args := []string{"call", "build", fmt.Sprintf(`{"dir": %q, "output": "bin/jsonbin"}`, tmpDir)}
-	err := Run(context.Background(), "dev", args, nil, &stdout, &stderr)
+	err = Run(context.Background(), "dev", args, nil, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("unexpected error: %v (stderr: %s)", err, stderr.String())
 	}
 
 	var foundBuildWithO bool
 	for _, call := range runner.calls {
-		if len(call) >= 4 && call[0] == "go" && call[1] == "build" && call[2] == "-o" && call[3] == "bin/jsonbin" {
+		if len(call) >= 5 && call[0] == "go" && call[1] == "build" && call[2] == "-o" &&
+			call[3] == wantOut && call[4] == "--" {
 			foundBuildWithO = true
 			break
 		}
 	}
 	if !foundBuildWithO {
-		t.Errorf("expected go build -o bin/jsonbin in runner calls, got: %+v", runner.calls)
+		t.Errorf("expected go build -o %s -- in runner calls, got: %+v", wantOut, runner.calls)
 	}
 }
 

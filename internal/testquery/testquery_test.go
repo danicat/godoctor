@@ -132,9 +132,16 @@ func TestHandler_ValidationFailure(t *testing.T) {
 func TestResolveDBPath(t *testing.T) {
 	t.Run("defaults to .godoctor/testquery.db when root db does not exist", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		rel, abs := resolveDBPath(tmpDir, nil)
+		realDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
+		rel, abs, err := resolveDBPath(tmpDir, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		expectedRel := filepath.Join(".godoctor", "testquery.db")
-		expectedAbs := filepath.Join(tmpDir, ".godoctor", "testquery.db")
+		expectedAbs := filepath.Join(realDir, ".godoctor", "testquery.db")
 
 		if rel != expectedRel {
 			t.Errorf("expected rel %q, got %q", expectedRel, rel)
@@ -146,42 +153,102 @@ func TestResolveDBPath(t *testing.T) {
 
 	t.Run("falls back to legacy testquery.db when existing in root", func(t *testing.T) {
 		tmpDir := t.TempDir()
+		realDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
 		legacyPath := filepath.Join(tmpDir, "testquery.db")
 		if err := os.WriteFile(legacyPath, []byte("fake db"), 0600); err != nil {
 			t.Fatalf("failed to write fake legacy db: %v", err)
 		}
 
-		rel, abs := resolveDBPath(tmpDir, nil)
+		rel, abs, err := resolveDBPath(tmpDir, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		if rel != "testquery.db" {
 			t.Errorf("expected rel 'testquery.db', got %q", rel)
 		}
-		if abs != legacyPath {
-			t.Errorf("expected abs %q, got %q", legacyPath, abs)
+		wantAbs := filepath.Join(realDir, "testquery.db")
+		if abs != wantAbs {
+			t.Errorf("expected abs %q, got %q", wantAbs, abs)
 		}
 	})
 
 	t.Run("uses custom config relative path", func(t *testing.T) {
 		tmpDir := t.TempDir()
+		realDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
 		cfg := &config.Config{
 			TestQuery: config.TestQueryConfig{DatabasePath: "custom/test.db"},
 		}
-		rel, abs := resolveDBPath(tmpDir, cfg)
-		if rel != "custom/test.db" || abs != filepath.Join(tmpDir, "custom/test.db") {
-			t.Errorf("unexpected paths: rel=%q, abs=%q", rel, abs)
+		rel, abs, err := resolveDBPath(tmpDir, cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantRel := filepath.Join("custom", "test.db")
+		wantAbs := filepath.Join(realDir, "custom", "test.db")
+		if rel != wantRel || abs != wantAbs {
+			t.Errorf("unexpected paths: rel=%q (want %q), abs=%q (want %q)", rel, wantRel, abs, wantAbs)
 		}
 	})
 
-	t.Run("uses custom config absolute path", func(t *testing.T) {
+	t.Run("uses custom config absolute path inside workspace", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		absCustom := filepath.Join(tmpDir, "abs", "test.db")
+		realDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks: %v", err)
+		}
+		absCustom := filepath.Join(realDir, "abs", "test.db")
 		cfg := &config.Config{
 			TestQuery: config.TestQueryConfig{DatabasePath: absCustom},
 		}
-		rel, abs := resolveDBPath(tmpDir, cfg)
+		rel, abs, err := resolveDBPath(tmpDir, cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		if rel != absCustom || abs != absCustom {
 			t.Errorf("unexpected paths: rel=%q, abs=%q", rel, abs)
 		}
 	})
+
+	t.Run("rejects path traversal and outside absolute db_path", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		outsidePath := filepath.Join(t.TempDir(), "outside.db")
+		for _, bad := range []string{"../../escape.db", outsidePath, "-flag.db"} {
+			cfg := &config.Config{
+				TestQuery: config.TestQueryConfig{DatabasePath: bad},
+			}
+			if _, _, err := resolveDBPath(tmpDir, cfg); err == nil {
+				t.Errorf("expected error for escaping db_path %q, got nil", bad)
+			}
+		}
+	})
+}
+
+func TestHandler_Security_FlagInjectionPkgRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	mock := &mockRunner{}
+	CommandRunner = mock
+
+	res, _, err := Handler(context.Background(), nil, Params{
+		Dir:   t.TempDir(),
+		Query: "SELECT 1",
+		Pkg:   "-toolexec=/bin/sh",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected error result for leading-dash pkg")
+	}
+	if len(mock.calls) != 0 {
+		t.Fatalf("expected 0 subprocess calls, got %v", mock.calls)
+	}
 }
 
 func TestResolveTQCommand(t *testing.T) {
@@ -487,7 +554,10 @@ func TestBuildDB(t *testing.T) {
 			CommandRunner = mock
 
 			tmpDir := t.TempDir()
-			relDBPath, absDBPath := resolveDBPath(tmpDir, nil)
+			relDBPath, absDBPath, err := resolveDBPath(tmpDir, nil)
+			if err != nil {
+				t.Fatalf("resolveDBPath: %v", err)
+			}
 			errRes := buildDB(context.Background(), tmpDir, Params{Pkg: tc.pkg}, relDBPath, absDBPath, tc.tqCmd)
 			if errRes != nil {
 				t.Fatalf("unexpected error result: %v", errRes)

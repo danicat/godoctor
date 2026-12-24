@@ -603,6 +603,15 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 			lookPaths:   map[string]string{"testquery": "/usr/bin/testquery"},
 			expectedCmd: "",
 		},
+		{
+			name: "escaping db_path skips without invoking testquery",
+			cfg: &config.Config{
+				Features:  config.FeaturesConfig{TestQuerySync: true},
+				TestQuery: config.TestQueryConfig{DatabasePath: "../../escape.db"},
+			},
+			lookPaths:   map[string]string{"testquery": "/usr/bin/testquery"},
+			expectedCmd: "",
+		},
 	}
 
 	for _, tc := range tests {
@@ -616,14 +625,14 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 			}
 			CommandRunner = mock
 
-			syncTestQueryDB(context.Background(), "/workspace", "./...", tc.cfg)
+			syncTestQueryDB(context.Background(), t.TempDir(), "./...", tc.cfg)
 
 			if tc.expectedCmd == "" {
 				if len(mock.calls) != 0 {
 					t.Errorf("expected no cmd, got %v", mock.calls)
 				}
 			} else if len(mock.calls) == 0 || mock.calls[0] != tc.expectedCmd {
-				t.Errorf("expected cmd %q, got %q", tc.expectedCmd, mock.calls[0])
+				t.Errorf("expected cmd %q, got %v", tc.expectedCmd, mock.calls)
 			}
 		})
 	}
@@ -734,6 +743,42 @@ func TestParsePackages(t *testing.T) {
 			if got[i] != tc.expected[i] {
 				t.Errorf("for input %q at %d: expected %q, got %q", tc.input, i, tc.expected[i], got[i])
 			}
+		}
+	}
+}
+
+func TestSmartTest_Security_FlagInjectionRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	levels := []string{"fast", "basic", "benchmark", "complete"}
+	payloads := []string{"-toolexec=/bin/sh", "./... -exec=id", "--race"}
+
+	for _, level := range levels {
+		for _, pkgs := range payloads {
+			t.Run(level+"/"+pkgs, func(t *testing.T) {
+				mock := &mockRunner{}
+				CommandRunner = mock
+
+				res, _, err := Handler(context.Background(), nil, Params{
+					Dir:      t.TempDir(),
+					Packages: pkgs,
+					Level:    level,
+				})
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !res.IsError {
+					t.Fatalf("expected security rejection for level=%q packages=%q", level, pkgs)
+				}
+				text := res.Content[0].(*mcp.TextContent).Text
+				if !strings.Contains(text, "must not start with '-'") {
+					t.Errorf("expected flag-injection error, got: %q", text)
+				}
+				if len(mock.calls) != 0 {
+					t.Errorf("expected 0 subprocess calls, got: %v", mock.calls)
+				}
+			})
 		}
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/tools/imports"
 )
 
+const defaultNewFileMode os.FileMode = 0o644
+
 // FileBackup stores original file state for rollback and permission restoration.
 type FileBackup struct {
 	Content []byte
@@ -63,7 +65,7 @@ func backupFiles(
 				if os.IsNotExist(err) {
 					backups[absPath] = FileBackup{
 						Content: nil,
-						Mode:    0666,
+						Mode:    0,
 						Existed: false,
 					}
 					currentContents[absPath] = []byte("")
@@ -189,12 +191,13 @@ func commitWrite(path string, content []byte, mode os.FileMode) (err error) {
 	base := filepath.Base(path)
 	tmpFile := filepath.Clean(filepath.Join(dir, fmt.Sprintf(".%s.tmp.%d", base, time.Now().UnixNano())))
 
-	perm := mode.Perm()
-	if perm == 0 {
-		perm = 0666
+	preserveMode := mode.Perm() != 0
+	openPerm := mode.Perm()
+	if !preserveMode {
+		openPerm = defaultNewFileMode
 	}
 
-	f, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	f, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, openPerm)
 	if err != nil {
 		return err
 	}
@@ -220,8 +223,11 @@ func commitWrite(path string, content []byte, mode os.FileMode) (err error) {
 		return err
 	}
 
-	if err := os.Chmod(tmpFile, perm); err != nil {
-		return err
+	// Preserve existing file mode on overwrites; new files keep umask-applied openPerm (never chmod 0666).
+	if preserveMode {
+		if err := os.Chmod(tmpFile, openPerm); err != nil {
+			return err
+		}
 	}
 
 	if err := os.Rename(tmpFile, path); err != nil {
@@ -277,7 +283,7 @@ func writeContents(
 		}
 		mode := bk.Mode
 		if !bk.Existed {
-			mode = 0666
+			mode = 0
 		}
 		if err := commitWrite(absPath, contentBytes, mode); err != nil {
 			var dirs []string

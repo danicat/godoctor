@@ -16,6 +16,9 @@ package safeshell_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -203,4 +206,96 @@ func testInvalidCommandContext(ctx context.Context, t *testing.T) {
 			t.Errorf("CommandContext() error = %v, want containing 'invalid argument'", err)
 		}
 	})
+}
+
+func TestValidatePackagePattern(t *testing.T) {
+	tests := []struct {
+		name        string
+		pattern     string
+		wantErr     bool
+		errContains string
+	}{
+		{"all packages", "./...", false, ""},
+		{"relative subpath", "./internal/safeshell", false, ""},
+		{"current dir", ".", false, ""},
+		{"stdlib package", "net/http", false, ""},
+		{"module import path", "github.com/danicat/godoctor/cmd/godoctor", false, ""},
+		{"toolexec injection", "-toolexec=/bin/sh", true, "must not start with '-'"},
+		{"exec flag injection", "-exec=id", true, "must not start with '-'"},
+		{"double-dash flag", "--help", true, "must not start with '-'"},
+		{"single dash", "-", true, "must not start with '-'"},
+		{"empty pattern", "", true, "cannot be empty"},
+		{"whitespace only", "   ", true, "cannot be empty"},
+		{"embedded space", "./pkg -toolexec=id", true, "contains whitespace"},
+		{"null byte", "./pkg\x00", true, "null byte"},
+		{"control char", "./pkg\n", true, "control character"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := safeshell.ValidatePackagePattern(tt.pattern)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidatePackagePattern(%q) err = %v, wantErr %v", tt.pattern, err, tt.wantErr)
+			}
+			if tt.errContains != "" && (err == nil || !strings.Contains(err.Error(), tt.errContains)) {
+				t.Errorf("ValidatePackagePattern(%q) err = %v, want substring %q", tt.pattern, err, tt.errContains)
+			}
+		})
+	}
+}
+
+func TestConfinePath(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+
+	realWS, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid relative target inside workspace (including non-existent nested dir).
+	got, err := safeshell.ConfinePath(ws, filepath.Join("bin", "godoctor"))
+	if err != nil {
+		t.Fatalf("ConfinePath(valid relative) unexpected error: %v", err)
+	}
+	want := filepath.Join(realWS, "bin", "godoctor")
+	if got != want {
+		t.Errorf("ConfinePath(valid relative) = %q, want %q", got, want)
+	}
+
+	// Valid absolute path inside workspace.
+	gotAbs, err := safeshell.ConfinePath(ws, filepath.Join(ws, "out", "app"))
+	if err != nil {
+		t.Fatalf("ConfinePath(valid abs) unexpected error: %v", err)
+	}
+	if gotAbs != filepath.Join(realWS, "out", "app") {
+		t.Errorf("ConfinePath(valid abs) = %q", gotAbs)
+	}
+
+	// Lexical traversal and outside absolute paths must be rejected.
+	badTargets := []string{
+		"../escape",
+		filepath.Join("sub", "..", "..", "escape"),
+		filepath.Join(outside, "pwn.bin"),
+		"-flaglike",
+		"",
+		"bad\x00path",
+	}
+	for _, target := range badTargets {
+		if _, err := safeshell.ConfinePath(ws, target); err == nil {
+			t.Errorf("ConfinePath(%q) expected error, got nil", target)
+		}
+	}
+
+	// Symlink inside workspace pointing outside workspace must be rejected.
+	escapeLink := filepath.Join(ws, "escape_link")
+	if symErr := os.Symlink(outside, escapeLink); symErr != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("skipping symlink test on Windows without symlink privilege: %v", symErr)
+		}
+		t.Fatalf("os.Symlink failed: %v", symErr)
+	}
+	if _, err := safeshell.ConfinePath(ws, filepath.Join("escape_link", "pwn.bin")); err == nil {
+		t.Errorf("ConfinePath(symlink escape) expected error, got nil")
+	}
 }

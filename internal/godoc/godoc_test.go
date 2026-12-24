@@ -812,3 +812,44 @@ func TestIsExampleFile(t *testing.T) {
 		})
 	}
 }
+
+func TestResolvePackageDir_Security_TraversalAndFlagInjectionRejected(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	ctx := context.Background()
+
+	badPaths := []struct {
+		name        string
+		pkgPath     string
+		wantContain string
+	}{
+		{"parent dir", "..", "path traversal"},
+		{"parent relative", "../secret", "path traversal"},
+		{"deep parent traversal", "../../etc/passwd", "path traversal"},
+		{"dot-slash parent traversal", "./../sibling", "path traversal"},
+		{"mid-path traversal", "internal/../../outside", "path traversal"},
+		{"trailing traversal", "internal/..", "path traversal"},
+		{"posix absolute path", "/etc/passwd", "absolute filesystem paths"},
+		{"windows backslash traversal", `..\outside`, "backslashes are not allowed"},
+		{"windows drive path", `C:/Windows/System32`, "absolute filesystem paths"},
+		{"flag injection toolexec", "-toolexec=/bin/sh", "must not start with '-'"},
+		{"flag injection format", "-f={{.Dir}}", "must not start with '-'"},
+		{"double-dash flag", "--help", "must not start with '-'"},
+	}
+
+	for _, tc := range badPaths {
+		t.Run("resolvePackageDir/"+tc.name, func(t *testing.T) {
+			if _, err := resolvePackageDir(ctx, tc.pkgPath); err == nil {
+				t.Fatalf("resolvePackageDir(%q) expected security error, got nil", tc.pkgPath)
+			} else if !strings.Contains(err.Error(), tc.wantContain) {
+				t.Errorf("resolvePackageDir(%q) err = %v, want substring %q", tc.pkgPath, err, tc.wantContain)
+			}
+		})
+		t.Run("LoadWithFallback/"+tc.name, func(t *testing.T) {
+			if _, err := LoadWithFallback(ctx, tc.pkgPath, ""); err == nil {
+				t.Fatalf("LoadWithFallback(%q) expected security error, got nil", tc.pkgPath)
+			} else if !strings.Contains(err.Error(), tc.wantContain) {
+				t.Errorf("LoadWithFallback(%q) err = %v, want substring %q", tc.pkgPath, err, tc.wantContain)
+			}
+		})
+	}
+}

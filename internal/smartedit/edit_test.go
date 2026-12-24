@@ -193,13 +193,17 @@ func TestExecuteEdits_TransactionBehaviors(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(entries) != 2 {
-			var names []string
+			names := make([]string, 0, len(entries))
 			for _, e := range entries {
 				names = append(names, e.Name())
 			}
 			t.Errorf("expected only go.mod and main.go in %s, got %v", tmpDir, names)
 		}
 	})
+}
+
+func TestExecuteEdits_CreateAppendRangeAndThreshold(t *testing.T) {
+	ctx := context.Background()
 
 	t.Run("create new file in nested directory and rollback on vet failure", func(t *testing.T) {
 		tmpDir := t.TempDir()
@@ -277,6 +281,10 @@ func TestExecuteEdits_TransactionBehaviors(t *testing.T) {
 			t.Errorf("append with trailing newline = %q, want %q", string(got), "first\nsecond\nthird\n")
 		}
 	})
+}
+
+func TestExecuteEdits_LineRangeAndThreshold(t *testing.T) {
+	ctx := context.Background()
 
 	t.Run("line range restricts replacement to matching window and rejects bad range", func(t *testing.T) {
 		tmpDir := t.TempDir()
@@ -371,4 +379,54 @@ func TestExecuteEdits_TransactionBehaviors(t *testing.T) {
 			t.Errorf("expected fuzzy replacement in file, got:\n%s", string(got))
 		}
 	})
+}
+
+func TestExecuteEdits_NewFileNeverWorldWritable(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module permtest\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Newly created file must NEVER be world-writable (mode & 0002 == 0).
+	newFile := filepath.Join(tmpDir, "created.go")
+	res, err := ExecuteEdits(ctx, nil, []FileEdit{{
+		Filename:   newFile,
+		NewContent: "package permtest\n\nfunc Hello() string { return \"ok\" }\n",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("new file creation failed: err=%v res=%v", err, res)
+	}
+	info, err := os.Stat(newFile)
+	if err != nil {
+		t.Fatalf("stat new file: %v", err)
+	}
+	perm := info.Mode().Perm()
+	if perm&0o002 != 0 {
+		t.Errorf("newly created file %s is world-writable: mode=%#o (want mode & 0002 == 0)", newFile, perm)
+	}
+	if perm&0o600 != 0o600 {
+		t.Errorf("newly created file %s missing owner rw bits: mode=%#o", newFile, perm)
+	}
+
+	// 2. Overwriting an existing restrictive (0600) file preserves its mode.
+	privateFile := filepath.Join(tmpDir, "private.go")
+	if err := os.WriteFile(privateFile, []byte("package permtest\n\nfunc Secret() int { return 1 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = ExecuteEdits(ctx, nil, []FileEdit{{
+		Filename:   privateFile,
+		OldContent: "return 1",
+		NewContent: "return 2",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("overwrite failed: err=%v res=%v", err, res)
+	}
+	privInfo, err := os.Stat(privateFile)
+	if err != nil {
+		t.Fatalf("stat private file: %v", err)
+	}
+	if privInfo.Mode().Perm()&0o002 != 0 {
+		t.Errorf("overwritten file is world-writable: mode=%#o", privInfo.Mode().Perm())
+	}
 }

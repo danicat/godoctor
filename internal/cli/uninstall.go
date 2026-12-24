@@ -116,7 +116,22 @@ func ExecuteUninstall(ctx context.Context, opts UninstallOptions, stdout, stderr
 // removeMCPServer deletes the "godoctor" entry from mcp_config.json.
 func removeMCPServer(configPath string) (bool, error) {
 	cleanPath := filepath.Clean(configPath)
-	data, err := os.ReadFile(cleanPath)
+	configDir := filepath.Clean(filepath.Dir(cleanPath))
+	configName := filepath.Base(cleanPath)
+	if configName == "" || configName == "." || configName == string(filepath.Separator) {
+		return false, fmt.Errorf("invalid config path %q", configPath)
+	}
+
+	dirRoot, err := os.OpenRoot(configDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to open config directory %s: %w", configDir, err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+
+	data, err := dirRoot.ReadFile(configName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -146,8 +161,8 @@ func removeMCPServer(configPath string) (bool, error) {
 		return false, fmt.Errorf("failed to encode JSON for %s: %w", configPath, err)
 	}
 
-	if err := os.WriteFile(configPath, updatedData, 0600); err != nil {
-		return false, fmt.Errorf("failed to write %s: %w", configPath, err)
+	if err := dirRoot.WriteFile(configName, updatedData, 0600); err != nil {
+		return false, fmt.Errorf("failed to write %s: %w", cleanPath, err)
 	}
 
 	return true, nil

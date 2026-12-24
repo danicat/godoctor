@@ -167,6 +167,10 @@ func docCacheKey(pkgPath, symbolName string, allowFallback bool) string {
 }
 
 func loadInternal(ctx context.Context, pkgPath, symbolName string, allowFallback bool) (*Doc, error) {
+	if err := validateImportPath(pkgPath); err != nil {
+		return nil, err
+	}
+
 	key := docCacheKey(pkgPath, symbolName, allowFallback)
 	if cached, ok := globalCache.getDoc(key); ok {
 		return cached, nil
@@ -281,13 +285,41 @@ func (d *Doc) Clone() *Doc {
 	return &clone
 }
 
+// validateImportPath rejects CLI flag injection, absolute filesystem paths,
+// backslashes, and ".." path traversal segments in Go package/import paths.
+func validateImportPath(pkgPath string) error {
+	if err := safeshell.ValidatePackagePattern(pkgPath); err != nil {
+		return fmt.Errorf("invalid import path %q: %w", pkgPath, err)
+	}
+	if strings.Contains(pkgPath, "\\") {
+		return fmt.Errorf("invalid import path %q: backslashes are not allowed", pkgPath)
+	}
+	if filepath.IsAbs(pkgPath) || strings.HasPrefix(pkgPath, "/") ||
+		(len(pkgPath) >= 2 && pkgPath[1] == ':' && isASCIIAlpha(pkgPath[0])) {
+		return fmt.Errorf("invalid import path %q: absolute filesystem paths are not allowed", pkgPath)
+	}
+	for _, seg := range strings.Split(pkgPath, "/") {
+		if seg == ".." {
+			return fmt.Errorf("invalid import path %q: path traversal ('..') is not allowed", pkgPath)
+		}
+	}
+	return nil
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func resolvePackageDir(ctx context.Context, pkgPath string) (string, error) {
+	if err := validateImportPath(pkgPath); err != nil {
+		return "", err
+	}
 	if cachedDir, ok := globalCache.getDir(pkgPath); ok {
 		return cachedDir, nil
 	}
 
 	// Use 'go list' to find the directory of the package
-	cmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", pkgPath)
+	cmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "--", pkgPath)
 	if err != nil {
 		return "", err
 	}
@@ -296,6 +328,20 @@ func resolvePackageDir(ctx context.Context, pkgPath string) (string, error) {
 		return "", fmt.Errorf("go list failed: %v", string(out))
 	}
 	dir := strings.TrimSpace(string(out))
+
+	// Constrain workspace-relative package lookups to the current working directory.
+	if pkgPath == "." || strings.HasPrefix(pkgPath, "./") {
+		cwd, cwdErr := os.Getwd()
+		if cwdErr != nil {
+			return "", fmt.Errorf("failed to determine workspace directory: %w", cwdErr)
+		}
+		confinedDir, confErr := safeshell.ConfinePath(cwd, dir)
+		if confErr != nil {
+			return "", fmt.Errorf("resolved package directory escapes workspace: %w", confErr)
+		}
+		dir = confinedDir
+	}
+
 	globalCache.setDir(pkgPath, dir)
 	return dir, nil
 }
@@ -1023,7 +1069,10 @@ func setupTempModule(ctx context.Context) (string, error) {
 var vanityImportRe = regexp.MustCompile(`module declares its path as:\s+([^\s]+)`)
 
 func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, string, error) {
-	getCmd, err := safeshell.CommandContext(ctx, "go", "get", pkgPath)
+	if err := validateImportPath(pkgPath); err != nil {
+		return "", "", fmt.Errorf("secure validation failed for download path: %w", err)
+	}
+	getCmd, err := safeshell.CommandContext(ctx, "go", "get", "--", pkgPath)
 	if err != nil {
 		return "", "", fmt.Errorf("secure validation failed for download path: %w", err)
 	}
@@ -1038,9 +1087,12 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 		if len(matches) > 1 {
 			extractedPath := strings.Trim(string(matches[1]), "\"'`()[]{} \t\r\n")
 			if extractedPath != "" && extractedPath != pkgPath {
+				if valErr := validateImportPath(extractedPath); valErr != nil {
+					return "", "", fmt.Errorf("secure validation failed for vanity path: %w", valErr)
+				}
 				actualPath = extractedPath
 				// Retry with correct path
-				retryCmd, retryErr := safeshell.CommandContext(ctx, "go", "get", actualPath)
+				retryCmd, retryErr := safeshell.CommandContext(ctx, "go", "get", "--", actualPath)
 				if retryErr != nil {
 					return "", "", fmt.Errorf("secure validation failed for vanity path: %w", retryErr)
 				}
@@ -1058,7 +1110,7 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 	}
 
 	// Try to locate as a package first
-	listCmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", actualPath)
+	listCmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "--", actualPath)
 	if err != nil {
 		return "", "", fmt.Errorf("secure validation failed for list path: %w", err)
 	}
@@ -1069,7 +1121,7 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 	}
 
 	// If failed, try to locate as a module (e.g. root of repo with no root package files)
-	modCmd, err := safeshell.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Dir}}", actualPath)
+	modCmd, err := safeshell.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Dir}}", "--", actualPath)
 	if err != nil {
 		return "", "", fmt.Errorf("secure validation failed for locate path: %w", err)
 	}
