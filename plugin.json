@@ -1,7 +1,7 @@
 {
   "name": "godoctor",
   "displayName": "GoDoctor",
-  "version": "0.35.4",
+  "version": "0.35.5",
   "description": "Go engineering MCP server for guarded edits, build pipelines, tests, coverage, benchmarks, Selene mutation testing, and TestQuery SQL analytics.",
   "repository": "https://github.com/danicat/godoctor",
   "logo": "assets/logo.svg"

@@ -3,7 +3,7 @@ name: godoctor
 description: Activate this skill whenever developing, building, editing, testing, documenting, or verifying Go (golang) code, or managing GoDoctor CLI and MCP surfaces. Enforces strict Google Go Style, flat package architecture, zero-fallback execution, multi-tier testing, guarded edits with compiler rollback gates, Selene mutation testing, and TestQuery SQL analytics.
 metadata:
   author: daniela@danicat.dev
-  version: 0.35.4
+  version: 0.35.5
 ---
 
 # Go Quality & Tooling Guide (GoDoctor)
