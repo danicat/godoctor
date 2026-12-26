@@ -211,7 +211,12 @@ func runModernizeStep(ctx context.Context, workspaceDir, pkgs string, cfg *confi
 		modCmd = cmdModernize
 	}
 
-	if _, err := CommandRunner.LookPath(modCmd); err != nil && !filepath.IsAbs(modCmd) {
+	if !cfg.IsBinaryAllowed(modCmd) {
+		fmt.Fprintf(sb, "  - ⏩ Go Modernizer: SKIPPED (%s is not in allowed_binaries)\n", modCmd)
+		return
+	}
+
+	if _, err := CommandRunner.LookPath(modCmd); err != nil {
 		fmt.Fprintf(sb, "  - ⏩ Go Modernizer: SKIPPED (%s binary not found in PATH)\n", modCmd)
 		return
 	}
@@ -350,7 +355,11 @@ func runDeadcodePhase(ctx context.Context, workspaceDir, pkgs string, cfg *confi
 	if deadCmd == "" {
 		deadCmd = cmdDeadcode
 	}
-	if _, err := CommandRunner.LookPath(deadCmd); err != nil && !filepath.IsAbs(deadCmd) {
+	if !cfg.IsBinaryAllowed(deadCmd) {
+		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` is not in allowed_binaries)\n\n", deadCmd)
+		return
+	}
+	if _, err := CommandRunner.LookPath(deadCmd); err != nil {
 		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` binary not found in PATH)\n\n", deadCmd)
 		return
 	}
@@ -388,8 +397,12 @@ func syncTestQueryDB(ctx context.Context, workspaceDir, pkgs string, cfg *config
 	if tqCmd == "" {
 		tqCmd = cmdTestQuery
 	}
-	if _, err := CommandRunner.LookPath(tqCmd); err != nil && !filepath.IsAbs(tqCmd) {
-		if _, errTQ := CommandRunner.LookPath("tq"); errTQ == nil {
+	if !cfg.IsBinaryAllowed(tqCmd) {
+		fmt.Fprintf(sb, "*TestQuery sync skipped (`%s` is not in allowed_binaries)*\n\n", tqCmd)
+		return
+	}
+	if _, err := CommandRunner.LookPath(tqCmd); err != nil {
+		if _, errTQ := CommandRunner.LookPath("tq"); errTQ == nil && cfg.IsBinaryAllowed("tq") {
 			tqCmd = "tq"
 		} else {
 			sb.WriteString("*TestQuery sync skipped (`testquery` binary not found in PATH)*\n\n")
@@ -514,6 +527,11 @@ func findConfigFile(workspaceDir string) string {
 	return ""
 }
 
+func hasCommand(name string) bool {
+	_, err := CommandRunner.LookPath(name)
+	return err == nil
+}
+
 func runLinterPhase(ctx context.Context, workspaceDir, pkgs string, cfg *config.Config, sb *strings.Builder) error {
 	if !cfg.Build.RunLinter {
 		return nil
@@ -525,7 +543,12 @@ func runLinterPhase(ctx context.Context, workspaceDir, pkgs string, cfg *config.
 		lintCmd = cmdGolangCILint
 	}
 
-	if _, err := CommandRunner.LookPath(lintCmd); err != nil && !filepath.IsAbs(lintCmd) {
+	if !cfg.IsBinaryAllowed(lintCmd) {
+		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` is not in allowed_binaries)\n\n", lintCmd)
+		return nil
+	}
+
+	if !hasCommand(lintCmd) {
 		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` binary not found in PATH)\n\n", lintCmd)
 		return nil
 	}
@@ -533,8 +556,13 @@ func runLinterPhase(ctx context.Context, workspaceDir, pkgs string, cfg *config.
 	configPath := cfg.Tools.GolangCILint.Config
 	if configPath == "" {
 		configPath = findConfigFile(workspaceDir)
-	} else if !filepath.IsAbs(configPath) {
-		configPath = filepath.Join(workspaceDir, configPath)
+	} else {
+		confinedCfg, confineErr := safeshell.ConfinePath(workspaceDir, configPath)
+		if confineErr != nil {
+			fmt.Fprintf(sb, "❌ FAILED (invalid linter config path: %v)\n\n", confineErr)
+			return fmt.Errorf("invalid linter config path: %w", confineErr)
+		}
+		configPath = confinedCfg
 	}
 
 	if configPath != "" {

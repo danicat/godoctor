@@ -252,6 +252,8 @@ func TestHandler_Security_FlagInjectionPkgRejected(t *testing.T) {
 }
 
 func TestResolveTQCommand(t *testing.T) {
+	absOptTQ := filepath.Join(t.TempDir(), "tq")
+	absEvil := filepath.Join(t.TempDir(), "evil")
 	tests := []struct {
 		name        string
 		cfg         *config.Config
@@ -274,6 +276,9 @@ func TestResolveTQCommand(t *testing.T) {
 		{
 			name: "custom config command in PATH",
 			cfg: &config.Config{
+				SafeShell: config.SafeShellConfig{
+					AllowedBinaries: []string{"custom-tq"},
+				},
 				Tools: config.ToolsConfig{
 					TestQuery: config.ToolSpec{Command: "custom-tq"},
 				},
@@ -282,14 +287,30 @@ func TestResolveTQCommand(t *testing.T) {
 			expectedCmd: "custom-tq",
 		},
 		{
-			name: "custom config absolute path",
+			name: "custom config allowlisted absolute path",
 			cfg: &config.Config{
+				SafeShell: config.SafeShellConfig{
+					AllowedBinaries: []string{absOptTQ},
+				},
 				Tools: config.ToolsConfig{
-					TestQuery: config.ToolSpec{Command: "/opt/bin/tq"},
+					TestQuery: config.ToolSpec{Command: absOptTQ},
 				},
 			},
-			lookPaths:   map[string]string{},
-			expectedCmd: "/opt/bin/tq",
+			lookPaths:   map[string]string{absOptTQ: absOptTQ},
+			expectedCmd: absOptTQ,
+		},
+		{
+			name: "custom config disallowed absolute path is ignored",
+			cfg: &config.Config{
+				SafeShell: config.SafeShellConfig{
+					AllowedBinaries: []string{"testquery", "tq"},
+				},
+				Tools: config.ToolsConfig{
+					TestQuery: config.ToolSpec{Command: absEvil},
+				},
+			},
+			lookPaths:   map[string]string{absEvil: absEvil, "testquery": "/usr/bin/testquery"},
+			expectedCmd: "testquery",
 		},
 		{
 			name:      "missing binary returns error",

@@ -87,7 +87,7 @@ func verifyWorkspace(
 		rbErr := rollback(backups, createdDirs)
 
 		errorOutput := string(out)
-		suggestions := findSuggestions(ctx, errorOutput)
+		suggestions := findSuggestions(ctx, workspaceRoot, errorOutput)
 		if rbErr != nil {
 			msg := fmt.Sprintf("Post-edit diagnostics check failed. All changes rolled back.\n\n"+
 				"Errors:\n%s%s\n\nRollback Failure:\n%v", errorOutput, suggestions, rbErr)
@@ -195,7 +195,15 @@ var (
 	fileErrorRegex  = regexp.MustCompile(`^((?:[a-zA-Z]:)?[^:]+):(\d+):(\d+):\s*(.*)$`)
 )
 
-func findSuggestions(_ context.Context, errorMsg string) string {
+func findSuggestions(_ context.Context, workspaceRoot, errorMsg string) string {
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return ""
+	}
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return ""
+	}
+
 	lines := strings.Split(errorMsg, "\n")
 	var suggestions []string
 	astCache := make(map[string][]string)
@@ -218,16 +226,20 @@ func findSuggestions(_ context.Context, errorMsg string) string {
 		}
 
 		if badSymbol != "" {
-			dir := filepath.Dir(filePath)
+			confinedPath, confineErr := safeshell.ConfinePath(absRoot, filePath)
+			if confineErr != nil {
+				continue
+			}
+			dir := filepath.Dir(confinedPath)
 			knownSymbols, ok := astCache[dir]
 			if !ok {
-				knownSymbols = extractASTSymbols(filePath)
+				knownSymbols = extractASTSymbolsInWorkspace(absRoot, confinedPath)
 				astCache[dir] = knownSymbols
 			}
 			bestSymbol, bestDist := findClosestSymbol(badSymbol, knownSymbols)
 			if bestSymbol != "" && bestDist <= 4 {
 				suggestions = append(suggestions, fmt.Sprintf("- In %s: Did you mean '%s' instead of '%s'?",
-					filepath.Base(filePath), bestSymbol, badSymbol))
+					filepath.Base(confinedPath), bestSymbol, badSymbol))
 			}
 		}
 	}
@@ -239,6 +251,10 @@ func findSuggestions(_ context.Context, errorMsg string) string {
 }
 
 func extractASTSymbols(filePath string) []string {
+	return extractASTSymbolsInWorkspace("", filePath)
+}
+
+func extractASTSymbolsInWorkspace(absRoot, filePath string) []string {
 	dir := filepath.Dir(filePath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -260,6 +276,13 @@ func extractASTSymbols(filePath string) []string {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
+		if absRoot != "" {
+			confined, confineErr := safeshell.ConfinePath(absRoot, path)
+			if confineErr != nil {
+				continue
+			}
+			path = confined
+		}
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil || f == nil {
 			continue

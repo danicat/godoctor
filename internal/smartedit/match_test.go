@@ -1,8 +1,10 @@
 package smartedit
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -244,6 +246,157 @@ func TestFindBestMatch_ExactBoundsAndFallbacks(t *testing.T) {
 	large := strings.Repeat("abcdefghij", 30)
 	if s, e, score := findBestMatch(large, "zzzzzzzzzz"); s != 0 || e != 0 || score != 0 {
 		t.Errorf("no-seed large content = (%d, %d, %f), want (0, 0, 0)", s, e, score)
+	}
+}
+
+func TestFindBestMatch_InvalidUTF8(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		search    string
+		wantStart int
+		wantEnd   int
+		wantSlice string
+		minScore  float64
+	}{
+		{
+			name:      "Single invalid byte exact match",
+			content:   "\xff",
+			search:    "\xff",
+			wantStart: 0,
+			wantEnd:   1,
+			wantSlice: "\xff",
+			minScore:  1.0,
+		},
+		{
+			name:      "Trailing invalid byte exact match",
+			content:   "foo\xff",
+			search:    "foo\xff",
+			wantStart: 0,
+			wantEnd:   4,
+			wantSlice: "foo\xff",
+			minScore:  1.0,
+		},
+		{
+			name:      "Non-trailing invalid byte exact match",
+			content:   "a\xffbcdef",
+			search:    "a\xff",
+			wantStart: 0,
+			wantEnd:   2,
+			wantSlice: "a\xff",
+			minScore:  1.0,
+		},
+		{
+			name:      "Fuzzy match ending on invalid byte",
+			content:   "abc\xff",
+			search:    "abX\xff",
+			wantStart: 0,
+			wantEnd:   4,
+			wantSlice: "abc\xff",
+			minScore:  0.5,
+		},
+		{
+			name:      "Valid U+FFFD replacement char keeps 3-byte width",
+			content:   "a\xef\xbf\xbdb",
+			search:    "a\xef\xbf\xbd",
+			wantStart: 0,
+			wantEnd:   4,
+			wantSlice: "a\xef\xbf\xbd",
+			minScore:  1.0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start, end, score := findBestMatch(tt.content, tt.search)
+			if score < tt.minScore {
+				t.Errorf("score = %f, want >= %f", score, tt.minScore)
+			}
+			if start != tt.wantStart || end != tt.wantEnd {
+				t.Errorf("bounds = (%d, %d), want (%d, %d) (content len %d)", start, end, tt.wantStart, tt.wantEnd, len(tt.content))
+			}
+			if end > len(tt.content) {
+				t.Fatalf("end %d out of bounds for content len %d", end, len(tt.content))
+			}
+			if got := tt.content[start:end]; got != tt.wantSlice {
+				t.Errorf("slice = %x, want %x", got, tt.wantSlice)
+			}
+		})
+	}
+
+	got, errRes := applySingleMemoryEdit(context.Background(), FileEdit{
+		Filename:   "/tmp/test.txt",
+		OldContent: "\xff",
+		NewContent: "ok",
+	}, "\xff", 0.95)
+	if errRes != nil {
+		t.Fatalf("unexpected error result: %v", errRes)
+	}
+	if got != "ok" {
+		t.Errorf("applySingleMemoryEdit got %q, want %q", got, "ok")
+	}
+}
+
+func TestFindBestMatch_BoundedFuzzyComplexity(t *testing.T) {
+	content := strings.Repeat("a", 50000)
+	search := strings.Repeat("a", 4999) + "b"
+
+	start := time.Now()
+	s, e, score := findBestMatch(content, search)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("findBestMatch took %v for oversized repetitive search, want < 1s", elapsed)
+	}
+	if s != 0 || e != 0 || score != 0 {
+		t.Errorf("oversized fuzzy search = (%d, %d, %f), want (0, 0, 0)", s, e, score)
+	}
+
+	searchNearLimit := strings.Repeat("a", maxFuzzySearchLen-1) + "b"
+	start = time.Now()
+	s, e, score = findBestMatch(content, searchNearLimit)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("findBestMatch took %v for near-limit repetitive search, want < 2s (got %d,%d,%f)", elapsed, s, e, score)
+	}
+
+	start = time.Now()
+	s, e, score = findBestMatch(strings.Repeat("a", maxFuzzySearchLen+10), strings.Repeat("a", maxFuzzySearchLen+20))
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("findBestMatch took %v for oversized search > content, want < 1s", elapsed)
+	}
+	if s != 0 || e != 0 || score != 0 {
+		t.Errorf("oversized search > content = (%d, %d, %f), want (0, 0, 0)", s, e, score)
+	}
+
+	exactLong := strings.Repeat("funcItem", 400)
+	s, e, score = findBestMatch("prefix\n"+exactLong+"\nsuffix", exactLong)
+	if score != 1.0 || ("prefix\n" + exactLong + "\nsuffix")[s:e] != exactLong {
+		t.Errorf("exact long match failed: (%d, %d, %f)", s, e, score)
+	}
+}
+
+func TestEvaluateCandidates_TopKRankingAndCancellation(t *testing.T) {
+	buf := []rune(strings.Repeat("x", 6000))
+	target := "funcTargetMatchHere"
+	copy(buf[5000:], []rune(target))
+
+	candidates := make(map[int]int, 500)
+	for i := range 500 {
+		candidates[i] = 1
+	}
+	candidates[5000] = 10
+
+	score, startIdx, endIdx := evaluateCandidates(buf, target, len([]rune(target)), candidates)
+	if score != 1.0 || startIdx != 5000 || endIdx != 5000+len([]rune(target)) {
+		t.Errorf("evaluateCandidates = (%f, %d, %d), want (1.0, 5000, %d)", score, startIdx, endIdx, 5000+len([]rune(target)))
+	}
+
+	if sc, st, en := evaluateCandidates(buf, strings.Repeat("a", maxFuzzySearchLen+1), maxFuzzySearchLen+1, candidates); sc != 0 || st != 0 || en != 0 {
+		t.Errorf("oversized evaluateCandidates = (%f, %d, %d), want (0, 0, 0)", sc, st, en)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sc, st, en := evaluateCandidatesContext(ctx, buf, target, len([]rune(target)), candidates); sc != 0 || st != 0 || en != 0 {
+		t.Errorf("canceled evaluateCandidatesContext = (%f, %d, %d), want (0, 0, 0)", sc, st, en)
 	}
 }
 

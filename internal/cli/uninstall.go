@@ -47,7 +47,7 @@ func resolveUninstallPaths(opts UninstallOptions) (string, string, string, strin
 
 	if opts.Workspace {
 		scopeName = "workspace"
-		targetRoot = filepath.Clean(".")
+		targetRoot = filepath.Join(".", ".agents")
 	} else {
 		geminiConfig := os.Getenv("GEMINI_CONFIG_DIR")
 		if geminiConfig != "" {

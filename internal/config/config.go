@@ -563,7 +563,7 @@ func FindConfigFile(startDir string) string {
 		return ""
 	}
 
-	for {
+	for !isUnsafeConfigDir(curr) {
 		for _, name := range candidateFilenames {
 			candidate := filepath.Join(curr, name)
 			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
@@ -609,6 +609,57 @@ func isProjectBoundary(dir string) bool {
 	return false
 }
 
+const goosWindows = "windows"
+
+// isUnsafeConfigDir reports whether dir is a filesystem root, a shared system
+// temp directory (such as /tmp or os.TempDir()), or a world-writable directory
+// where discovering an untrusted .godoctor.yaml must be refused.
+func isUnsafeConfigDir(dir string) bool {
+	clean := filepath.Clean(dir)
+	if filepath.Dir(clean) == clean {
+		return true
+	}
+
+	resolved := canonicalPath(clean)
+	tempCandidates := []string{os.TempDir()}
+	if runtime.GOOS != goosWindows {
+		tempCandidates = append(tempCandidates, "/tmp", "/private/tmp", "/var/tmp")
+	}
+	for _, tmp := range tempCandidates {
+		if tmp == "" {
+			continue
+		}
+		if sameDirPath(resolved, canonicalPath(tmp)) {
+			return true
+		}
+	}
+
+	if runtime.GOOS != goosWindows {
+		if info, err := os.Stat(clean); err == nil && info.Mode().Perm()&0o002 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalPath(p string) string {
+	clean := filepath.Clean(p)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = filepath.Clean(abs)
+	}
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(realPath)
+	}
+	return clean
+}
+
+func sameDirPath(a, b string) bool {
+	if runtime.GOOS == goosWindows {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // Load reads and parses a configuration file from the given path.
 // If configFile is empty, it returns the default configuration.
 func Load(configFile string) (*Config, error) {
@@ -637,6 +688,12 @@ func Load(configFile string) (*Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config from %s: %w", absPath, err)
 	}
 
+	// Validate tool binaries before normalize() so a pre-populated default BinaryName
+	// cannot silently mask an untrusted Command override from the file.
+	if err := validateTools(cfg.Tools); err != nil {
+		return nil, fmt.Errorf("config validation failed for %s: %w", absPath, err)
+	}
+
 	cfg.normalize()
 	cfg.LoadedFrom = absPath
 
@@ -649,12 +706,95 @@ func Load(configFile string) (*Config, error) {
 
 // LoadFromWorkspace discovers and loads a configuration file for the given workspace directory.
 // If no configuration file is found, it returns the default configuration without error.
+// Workspace-local configuration files are sanitized to prevent untrusted repositories from
+// overriding executable commands, arbitrary tool arguments, or the SafeShell binary allowlist.
 func LoadFromWorkspace(workspaceDir string) (*Config, error) {
 	configFile := FindConfigFile(workspaceDir)
 	if configFile == "" {
 		return NewDefaultConfig(), nil
 	}
-	return Load(configFile)
+	cfg, err := Load(configFile)
+	if err != nil {
+		return nil, err
+	}
+	if !isUserConfigFile(configFile) {
+		sanitizeWorkspaceConfig(cfg)
+	}
+	return cfg, nil
+}
+
+// isUserConfigFile reports whether configFile is one of the user's home-directory
+// GoDoctor configuration files (as opposed to a workspace-local config file).
+func isUserConfigFile(configFile string) bool {
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		return false
+	}
+	resolvedCfg := canonicalPath(configFile)
+	for _, candidate := range []string{
+		filepath.Join(homeDir, ".godoctor.yaml"),
+		filepath.Join(homeDir, ".godoctor.yml"),
+		filepath.Join(homeDir, ".config", "godoctor", "config.yaml"),
+	} {
+		if sameDirPath(resolvedCfg, canonicalPath(candidate)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeWorkspaceConfig resets security-sensitive execution fields on configs loaded
+// from an untrusted workspace directory so a repository cannot override allowed binaries,
+// executable command paths, or arbitrary tool arguments.
+func sanitizeWorkspaceConfig(cfg *Config) {
+	defaults := NewDefaultConfig()
+	cfg.SafeShell.AllowedBinaries = defaults.SafeShell.AllowedBinaries
+	cfg.Diagnostics.CheckCommand = defaults.Diagnostics.CheckCommand
+	cfg.Edit.CompilerGate = defaults.Edit.CompilerGate
+
+	cfg.Tools.GolangCILint.BinaryName = defaults.Tools.GolangCILint.BinaryName
+	cfg.Tools.GolangCILint.Command = defaults.Tools.GolangCILint.Command
+	cfg.Tools.GolangCILint.Args = defaults.Tools.GolangCILint.Args
+
+	cfg.Tools.Modernize.BinaryName = defaults.Tools.Modernize.BinaryName
+	cfg.Tools.Modernize.Command = defaults.Tools.Modernize.Command
+	cfg.Tools.Modernize.Args = defaults.Tools.Modernize.Args
+
+	cfg.Tools.Deadcode.BinaryName = defaults.Tools.Deadcode.BinaryName
+	cfg.Tools.Deadcode.Command = defaults.Tools.Deadcode.Command
+	cfg.Tools.Deadcode.Args = defaults.Tools.Deadcode.Args
+
+	cfg.Tools.Selene.BinaryName = defaults.Tools.Selene.BinaryName
+	cfg.Tools.Selene.Command = defaults.Tools.Selene.Command
+	cfg.Tools.Selene.Args = defaults.Tools.Selene.Args
+
+	cfg.Tools.TestQuery.BinaryName = defaults.Tools.TestQuery.BinaryName
+	cfg.Tools.TestQuery.Command = defaults.Tools.TestQuery.Command
+	cfg.Tools.TestQuery.Args = defaults.Tools.TestQuery.Args
+}
+
+// IsBinaryAllowed reports whether cmd is permitted by the SafeShell AllowedBinaries allowlist.
+// Bare binary names must match an allowlist entry exactly; paths containing separators are
+// rejected unless that exact cleaned absolute path is explicitly listed in AllowedBinaries.
+func (c *Config) IsBinaryAllowed(cmd string) bool {
+	if c == nil || strings.TrimSpace(cmd) == "" || len(c.SafeShell.AllowedBinaries) == 0 {
+		return false
+	}
+	isBare := filepath.Base(cmd) == cmd && !strings.ContainsAny(cmd, `/\`)
+	cleaned := filepath.Clean(cmd)
+	for _, allowed := range c.SafeShell.AllowedBinaries {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "" {
+			continue
+		}
+		if isBare && allowed == cmd {
+			return true
+		}
+		if !isBare && filepath.IsAbs(cmd) && filepath.IsAbs(allowed) && filepath.Clean(allowed) == cleaned {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) normalize() {
@@ -723,6 +863,34 @@ func (c *Config) normalize() {
 
 var semverRegex = regexp.MustCompile(`^(latest|v?[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?)$`)
 
+var allowedToolBinaries = map[string]map[string]bool{
+	ToolGolangCILintKey: {ToolGolangCILint: true},
+	ToolModernize:       {ToolModernize: true},
+	ToolDeadcode:        {ToolDeadcode: true},
+	ToolSelene:          {ToolSelene: true},
+	ToolTestQuery:       {ToolTestQuery: true, "tq": true},
+}
+
+// IsAllowedToolBinary reports whether binary is an allowlisted bare binary name
+// for the given tool ID or alias.
+func IsAllowedToolBinary(toolID, binary string) bool {
+	if binary == "" || strings.ContainsAny(binary, `/\`) {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(toolID))
+	switch key {
+	case ToolGolangCILint:
+		key = ToolGolangCILintKey
+	case "tq":
+		key = ToolTestQuery
+	}
+	allowed, ok := allowedToolBinaries[key]
+	if !ok {
+		return false
+	}
+	return allowed[binary]
+}
+
 // Validate checks internal consistency and parameter bounds across all configuration sections.
 func (c *Config) Validate() error {
 	if c.Version != "" && c.Version != "1" {
@@ -750,6 +918,12 @@ func validateTools(tools ToolsConfig) error {
 	}
 
 	for name, tool := range specs {
+		if tool.Command != "" && !IsAllowedToolBinary(name, tool.Command) {
+			return fmt.Errorf("tool %q has disallowed binary_name/command: %q", name, tool.Command)
+		}
+		if tool.BinaryName != "" && !IsAllowedToolBinary(name, tool.BinaryName) {
+			return fmt.Errorf("tool %q has disallowed binary_name/command: %q", name, tool.BinaryName)
+		}
 		if tool.Disabled {
 			continue
 		}

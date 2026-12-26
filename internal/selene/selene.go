@@ -247,7 +247,10 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 	if seleneCmd == "" {
 		seleneCmd = toolName
 	}
-	if _, lookErr := CommandRunner.LookPath(seleneCmd); lookErr != nil && !filepath.IsAbs(seleneCmd) {
+	if !cfg.IsBinaryAllowed(seleneCmd) {
+		return errorResult(fmt.Sprintf("selene binary (%q) is not in allowed_binaries", seleneCmd)), nil, nil
+	}
+	if _, lookErr := CommandRunner.LookPath(seleneCmd); lookErr != nil {
 		msg := fmt.Sprintf(
 			"selene binary (%q) not found in PATH; configure tools.selene.command or install selene",
 			seleneCmd,

@@ -279,12 +279,21 @@ func runMutationLevel(ctx context.Context, workspaceDir, pkgs string, cfg *confi
 		seleneCmd = seleneTool
 	}
 
-	if _, err := CommandRunner.LookPath(seleneCmd); err != nil && !filepath.IsAbs(seleneCmd) {
+	if !cfg.IsBinaryAllowed(seleneCmd) {
+		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` is not in allowed_binaries)\n\n", seleneCmd)
+		return
+	}
+
+	if _, err := CommandRunner.LookPath(seleneCmd); err != nil {
 		sb.WriteString("⏩ SKIPPED (`selene` binary not found in PATH)\n\n")
 		return
 	}
 
 	pkgList := parsePackages(pkgs)
+	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
+		fmt.Fprintf(sb, "❌ FAILED (%v)\n\n", err)
+		return
+	}
 	seleneArgs := selene.BuildArgs(workspaceDir, pkgList, cfg)
 
 	out, err := CommandRunner.RunWithOutput(ctx, workspaceDir, seleneCmd, seleneArgs...)
@@ -375,8 +384,11 @@ func syncTestQueryDB(ctx context.Context, workspaceDir, pkgs string, cfg *config
 	if tqCmd == "" {
 		tqCmd = testqueryTool
 	}
-	if _, err := CommandRunner.LookPath(tqCmd); err != nil && !filepath.IsAbs(tqCmd) {
-		if _, errTQ := CommandRunner.LookPath(tqTool); errTQ == nil {
+	if !cfg.IsBinaryAllowed(tqCmd) {
+		return
+	}
+	if _, err := CommandRunner.LookPath(tqCmd); err != nil {
+		if _, errTQ := CommandRunner.LookPath(tqTool); errTQ == nil && cfg.IsBinaryAllowed(tqTool) {
 			tqCmd = tqTool
 		} else {
 			return

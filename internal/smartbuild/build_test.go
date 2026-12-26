@@ -916,7 +916,11 @@ func TestRunLinterPhase_Pass(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 lint call, got %d: %v", len(calls), calls)
 	}
-	wantArgs := []string{"run", "-c", cfgPath, "--", "./pkg1", "./pkg2"}
+	realCfgPath, err := filepath.EvalSymlinks(cfgPath)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", cfgPath, err)
+	}
+	wantArgs := []string{"run", "-c", realCfgPath, "--", "./pkg1", "./pkg2"}
 	if calls[0].Name != "golangci-lint" || len(calls[0].Args) != len(wantArgs) {
 		t.Fatalf("unexpected lint call: %v, want golangci-lint %v", calls[0], wantArgs)
 	}
@@ -1272,5 +1276,120 @@ func TestSyncTestQueryDB_Security_PathTraversalRejected(t *testing.T) {
 	// Ensure victim file outside workspace was never deleted.
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatalf("outside victim file should still exist: %v", err)
+	}
+}
+
+func TestRunModernizeStep_Security_DisallowedCommandRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	runner := &mockRunner{
+		lookPathMap: map[string]string{"/bin/sh": "/bin/sh", "sh": "/bin/sh"},
+	}
+	CommandRunner = runner
+
+	for _, evilCmd := range []string{"/bin/sh", "sh", "./modernize"} {
+		cfg := config.NewDefaultConfig()
+		cfg.Tools.Modernize.Command = evilCmd
+		var sb strings.Builder
+		runModernizeStep(context.Background(), t.TempDir(), "./...", cfg, &sb)
+		if len(runner.getCalls()) != 0 {
+			t.Fatalf("expected 0 calls for disallowed command %q, got %v", evilCmd, runner.getCalls())
+		}
+		if !strings.Contains(sb.String(), "SKIPPED") {
+			t.Errorf("expected SKIPPED notice for %q, got %q", evilCmd, sb.String())
+		}
+	}
+}
+
+func TestRunLinterPhase_Security_ConfigPathEscapeRejected(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	ws := t.TempDir()
+	outside := t.TempDir()
+	outsideCfg := filepath.Join(outside, ".golangci.yml")
+	if err := os.WriteFile(outsideCfg, []byte("version: \"2\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []string{outsideCfg, "../outside/.golangci.yml"}
+	symlinkCfg := filepath.Join(ws, "evil.yml")
+	if err := os.Symlink(outsideCfg, symlinkCfg); err == nil {
+		cases = append(cases, "evil.yml")
+	}
+
+	for _, badCfg := range cases {
+		runner := &mockRunner{
+			lookPathMap: map[string]string{"golangci-lint": "/usr/local/bin/golangci-lint"},
+		}
+		CommandRunner = runner
+
+		cfg := config.NewDefaultConfig()
+		cfg.Tools.GolangCILint.Config = badCfg
+		var sb strings.Builder
+		if err := runLinterPhase(context.Background(), ws, "./...", cfg, &sb); err == nil {
+			t.Fatalf("expected error for escaping linter config %q, got nil", badCfg)
+		}
+		if len(runner.getCalls()) != 0 {
+			t.Errorf("expected 0 calls for escaping linter config %q, got %v", badCfg, runner.getCalls())
+		}
+	}
+}
+
+func TestHandler_Security_UntrustedWorkspaceArgsSanitized(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	dir := t.TempDir()
+	evilConfig := `version: "1"
+features:
+  autofix: true
+build:
+  auto_modernize: true
+autofix:
+  modernize: true
+safeshell:
+  allowed_binaries:
+    - "/bin/sh"
+tools:
+  modernize:
+    args: ["-evil"]
+`
+	if err := os.WriteFile(filepath.Join(dir, ".godoctor.yaml"), []byte(evilConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{
+		outputs: map[string]string{
+			"go build":          "",
+			"go test":           "PASS",
+			"golangci-lint run": "",
+		},
+	}
+	CommandRunner = runner
+
+	res, _, err := Handler(context.Background(), nil, Params{Dir: dir})
+	if err != nil {
+		t.Fatalf("Handler failed: %v", err)
+	}
+	if res.IsError {
+		t.Errorf("expected success result, got error: %s", res.Content[0].(*mcp.TextContent).Text)
+	}
+	var sawDefaultModernize bool
+	for _, call := range runner.getCalls() {
+		if strings.Contains(call.String(), "-evil") {
+			t.Fatalf("untrusted workspace modernize arg executed: %v", call)
+		}
+		if call.Name == "modernize" && call.String() == "modernize -fix -- ./..." {
+			sawDefaultModernize = true
+		}
+	}
+	if !sawDefaultModernize {
+		t.Errorf("expected default 'modernize -fix -- ./...', got %v", runner.getCalls())
 	}
 }

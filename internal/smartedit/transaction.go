@@ -36,7 +36,7 @@ func ExecuteEdits(ctx context.Context, session *mcp.ServerSession, edits []FileE
 		return errorResult(err.Error()), nil
 	}
 
-	if errResult := applyMemoryEdits(edits, backups, currentContents); errResult != nil {
+	if errResult := applyMemoryEdits(ctx, edits, backups, currentContents); errResult != nil {
 		return errResult, nil
 	}
 
@@ -90,6 +90,7 @@ func backupFiles(
 }
 
 func applyMemoryEdits(
+	ctx context.Context,
 	edits []FileEdit,
 	backups map[string]FileBackup,
 	currentContents map[string][]byte,
@@ -120,7 +121,7 @@ func applyMemoryEdits(
 			}
 		default:
 			var errResult *mcp.CallToolResult
-			newContent, errResult = applySingleMemoryEdit(edit, original, threshold)
+			newContent, errResult = applySingleMemoryEdit(ctx, edit, original, threshold)
 			if errResult != nil {
 				return errResult
 			}
@@ -131,7 +132,12 @@ func applyMemoryEdits(
 	return nil
 }
 
-func applySingleMemoryEdit(edit FileEdit, original string, threshold float64) (string, *mcp.CallToolResult) {
+func applySingleMemoryEdit(
+	ctx context.Context,
+	edit FileEdit,
+	original string,
+	threshold float64,
+) (string, *mcp.CallToolResult) {
 	searchStart := 0
 	searchEnd := len(original)
 	if edit.StartLine > 0 || edit.EndLine > 0 {
@@ -144,7 +150,10 @@ func applySingleMemoryEdit(edit FileEdit, original string, threshold float64) (s
 	}
 
 	searchArea := original[searchStart:searchEnd]
-	matchStart, matchEnd, score := findBestMatch(searchArea, edit.OldContent)
+	matchStart, matchEnd, score := findBestMatchContext(ctx, searchArea, edit.OldContent)
+	if err := ctx.Err(); err != nil {
+		return "", errorResult(fmt.Sprintf("edit canceled in %s: %v", edit.Filename, err))
+	}
 
 	if score < threshold {
 		bestMatch := ""

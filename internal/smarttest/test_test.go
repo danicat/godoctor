@@ -587,6 +587,9 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 			name: "custom config command in PATH",
 			cfg: &config.Config{
 				Features: config.FeaturesConfig{TestQuerySync: true},
+				SafeShell: config.SafeShellConfig{
+					AllowedBinaries: []string{"custom-tq"},
+				},
 				Tools: config.ToolsConfig{
 					TestQuery: config.ToolSpec{Command: "custom-tq"},
 				},
@@ -594,6 +597,21 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 			},
 			lookPaths:   map[string]string{"custom-tq": "/usr/bin/custom-tq"},
 			expectedCmd: "custom-tq build --pkg ./... --output custom.db",
+		},
+		{
+			name: "disallowed config command skips without invoking",
+			cfg: &config.Config{
+				Features: config.FeaturesConfig{TestQuerySync: true},
+				SafeShell: config.SafeShellConfig{
+					AllowedBinaries: []string{"testquery", "tq"},
+				},
+				Tools: config.ToolsConfig{
+					TestQuery: config.ToolSpec{Command: "/bin/sh"},
+				},
+				TestQuery: config.TestQueryConfig{DatabasePath: "custom.db"},
+			},
+			lookPaths:   map[string]string{"/bin/sh": "/bin/sh"},
+			expectedCmd: "",
 		},
 		{
 			name: "sync disabled in features skips",
@@ -635,6 +653,34 @@ func TestSyncTestQueryDB_ToolSelection(t *testing.T) {
 				t.Errorf("expected cmd %q, got %v", tc.expectedCmd, mock.calls)
 			}
 		})
+	}
+}
+
+func TestRunMutationLevel_Security_DisallowedCommandAndFlagPackages(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	mock := &mockRunner{
+		lookPaths: map[string]string{"/bin/sh": "/bin/sh", "selene": "/usr/bin/selene"},
+	}
+	CommandRunner = mock
+
+	cfg := config.NewDefaultConfig()
+	cfg.Tools.Selene.Command = "/bin/sh"
+	var sb strings.Builder
+	runMutationLevel(context.Background(), t.TempDir(), "./...", cfg, &sb)
+	if len(mock.calls) != 0 {
+		t.Fatalf("expected 0 calls for disallowed selene command, got %v", mock.calls)
+	}
+	if !strings.Contains(sb.String(), "SKIPPED") {
+		t.Errorf("expected SKIPPED notice, got %q", sb.String())
+	}
+
+	cfg2 := config.NewDefaultConfig()
+	sb.Reset()
+	runMutationLevel(context.Background(), t.TempDir(), "-toolexec=/bin/sh", cfg2, &sb)
+	if len(mock.calls) != 0 {
+		t.Fatalf("expected 0 calls for flag-like packages, got %v", mock.calls)
 	}
 }
 

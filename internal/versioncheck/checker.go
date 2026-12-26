@@ -241,7 +241,7 @@ func (c *Checker) CheckAll(ctx context.Context, specs ...ToolSpec) ([]ToolStatus
 	return results, nil
 }
 
-func applyConfigToSpec(spec *ToolSpec, toolCfg config.ToolSpec) {
+func applyConfigToSpec(spec *ToolSpec, toolCfg config.ToolSpec) error {
 	if toolCfg.RecommendedVersion != "" {
 		spec.DefaultRecommended = toolCfg.RecommendedVersion
 	}
@@ -249,6 +249,9 @@ func applyConfigToSpec(spec *ToolSpec, toolCfg config.ToolSpec) {
 		spec.PackagePath = toolCfg.Package
 	}
 	if toolCfg.Command != "" {
+		if !config.IsAllowedToolBinary(spec.ID, toolCfg.Command) {
+			return fmt.Errorf("tool %q has disallowed binary_name/command: %q", spec.ID, toolCfg.Command)
+		}
 		spec.Binaries = []string{toolCfg.Command}
 	}
 	if toolCfg.Timeout > 0 {
@@ -257,6 +260,7 @@ func applyConfigToSpec(spec *ToolSpec, toolCfg config.ToolSpec) {
 	if toolCfg.Disabled {
 		spec.Disabled = true
 	}
+	return nil
 }
 
 // CheckAll evaluates all tools, applying custom versions, package paths, timeouts,
@@ -272,7 +276,9 @@ func CheckAll(ctx context.Context, cfg *config.Config) ([]ToolStatus, error) {
 			if toolCfg.Disabled {
 				continue
 			}
-			applyConfigToSpec(&spec, toolCfg)
+			if err := applyConfigToSpec(&spec, toolCfg); err != nil {
+				return nil, err
+			}
 		}
 		activeSpecs = append(activeSpecs, spec)
 	}

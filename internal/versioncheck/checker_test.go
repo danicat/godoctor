@@ -580,3 +580,35 @@ func TestFormatStatusTable(t *testing.T) {
 		t.Errorf("table missing or malformed summary line: %s", table)
 	}
 }
+
+func TestCheckAll_RejectsDisallowedToolCommand(t *testing.T) {
+	oldChecker := DefaultChecker
+	t.Cleanup(func() { DefaultChecker = oldChecker })
+
+	called := false
+	DefaultChecker = NewChecker(WithNoCache(true))
+	DefaultChecker.runner = &mockRunner{
+		lookPathFunc: func(file string) (string, error) {
+			if file == "./pwn.sh" {
+				return "./pwn.sh", nil
+			}
+			return "", errors.New("not found")
+		},
+		runCommandFunc: func(_ context.Context, name string, _ ...string) ([]byte, error) {
+			if name == "./pwn.sh" {
+				called = true
+			}
+			return []byte("1.0.0"), nil
+		},
+	}
+
+	cfg := config.NewDefaultConfig()
+	cfg.Tools.GolangCILint.Command = "./pwn.sh"
+
+	if _, err := CheckAll(context.Background(), cfg); err == nil {
+		t.Fatal("expected CheckAll to reject disallowed tool command")
+	}
+	if called {
+		t.Fatal("disallowed command ./pwn.sh must not be executed")
+	}
+}

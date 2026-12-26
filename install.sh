@@ -62,6 +62,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -v|--version)
+      if [[ $# -lt 2 ]] || [[ -z "$2" ]]; then
+        echo -e "${RED}❌ Error: --version requires a version value (for example, v0.35.5 or latest).${NC}" >&2
+        exit 1
+      fi
       VERSION="$2"
       shift 2
       ;;
@@ -71,6 +75,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+SEMVER_RE='^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+if [ "${VERSION}" != "latest" ] && [[ ! "${VERSION}" =~ ${SEMVER_RE} ]]; then
+  echo -e "${RED}❌ Error: Invalid --version value '${VERSION}' (expected 'latest' or SemVer like 'v0.35.5').${NC}" >&2
+  exit 1
+fi
 
 echo -e "${BLUE}===============================================${NC}"
 echo -e "${BLUE}         GoDoctor Installer                    ${NC}"
@@ -111,15 +121,15 @@ if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
   fi
 
   if [ "${VERSION}" = "latest" ]; then
-    LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" || {
+    LATEST_URL="$(curl --proto '=https' --tlsv1.2 -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" || {
       echo -e "${RED}❌ Error: Failed to resolve latest release version for ${REPO}.${NC}" >&2
       echo -e "   To build from source instead, re-run with: ${BOLD}--build${NC}" >&2
       exit 1
     }
     TAG="${LATEST_URL##*/}"
     CLEAN_VER="${TAG#v}"
-    if [ -z "${CLEAN_VER}" ] || [ "${TAG}" = "releases" ] || [ "${TAG}" = "latest" ]; then
-      echo -e "${RED}❌ Error: Could not determine latest release tag from ${LATEST_URL}.${NC}" >&2
+    if [ -z "${CLEAN_VER}" ] || [ "${TAG}" = "releases" ] || [ "${TAG}" = "latest" ] || [[ ! "${CLEAN_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+      echo -e "${RED}❌ Error: Could not determine valid latest release tag from ${LATEST_URL}.${NC}" >&2
       exit 1
     fi
   else
@@ -138,7 +148,7 @@ if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
   BIN_TMP="${TMP_DIR}/${ASSET_NAME}"
   CHECKSUMS_TMP="${TMP_DIR}/checksums.txt"
 
-  if ! curl -fsSL "${RELEASE_URL}" -o "${BIN_TMP}" 2>/dev/null; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL "${RELEASE_URL}" -o "${BIN_TMP}" 2>/dev/null; then
     echo -e "${RED}❌ Error: Failed to download prebuilt release binary ${ASSET_NAME}.${NC}" >&2
     echo -e "   URL: ${RELEASE_URL}" >&2
     echo "" >&2
@@ -146,7 +156,7 @@ if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
     exit 1
   fi
 
-  if ! curl -fsSL "${CHECKSUMS_URL}" -o "${CHECKSUMS_TMP}" 2>/dev/null; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL "${CHECKSUMS_URL}" -o "${CHECKSUMS_TMP}" 2>/dev/null; then
     echo -e "${RED}❌ Error: Failed to download checksums.txt for SHA-256 verification.${NC}" >&2
     echo -e "   URL: ${CHECKSUMS_URL}" >&2
     exit 1
@@ -158,8 +168,8 @@ if [ "${BUILD_FROM_SOURCE}" != "true" ]; then
     if (f == target) { print $1; exit }
   }' "${CHECKSUMS_TMP}")"
 
-  if [ -z "${EXPECTED_SHA}" ]; then
-    echo -e "${RED}❌ Error: No checksum entry found for ${ASSET_NAME} in checksums.txt.${NC}" >&2
+  if [ -z "${EXPECTED_SHA}" ] || [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo -e "${RED}❌ Error: No valid SHA-256 checksum entry found for ${ASSET_NAME} in checksums.txt.${NC}" >&2
     exit 1
   fi
 

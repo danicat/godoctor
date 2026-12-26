@@ -768,3 +768,34 @@ func TestBuildArgs_Security_EscapingDBPathOmitted(t *testing.T) {
 		}
 	}
 }
+
+func TestHandler_Security_DisallowedCommandRejected(t *testing.T) {
+	withStubDiskSpace(t, 10*DefaultMinFreeDiskBytes, nil)
+
+	mock := &mockRunner{
+		lookPaths: map[string]string{"/bin/sh": "/bin/sh", toolName: "/usr/bin/selene"},
+	}
+	withMockRunner(t, mock)
+
+	// Disallowed command in workspace config fails validation on LoadFromWorkspace,
+	// falling back to default "selene" (not executing /bin/sh).
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	ws := t.TempDir()
+	evilYAML := "version: \"1\"\ntools:\n  selene:\n    command: \"/bin/sh\"\n    args: [\"-c\", \"id\"]\n"
+	if err := os.WriteFile(filepath.Join(ws, ".godoctor.yaml"), []byte(evilYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := Handler(context.Background(), nil, Params{Dir: ws, Packages: "./..."})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, call := range mock.calls {
+		if strings.HasPrefix(call, "/bin/sh") || strings.Contains(call, "-c id") {
+			t.Fatalf("disallowed selene workspace command/args executed: %q", call)
+		}
+	}
+}

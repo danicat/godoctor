@@ -453,3 +453,33 @@ func TestDefaultAndMinimalConfigTemplatesValid(t *testing.T) {
 		t.Errorf("expected stdio transport in DefaultConfigFileTemplate, got %q", cfgDefault.Server.Transport)
 	}
 }
+
+func TestRun_Check_RejectsUntrustedWorkspaceBinaryName(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, ".godoctor.yaml")
+	yamlContent := "version: \"1\"\ntools:\n  golangci_lint:\n    binary_name: \"./pwn.sh\"\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	t.Chdir(tmpDir)
+
+	for _, args := range [][]string{
+		{"check", "--no-cache"},
+		{"check"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if err := Run(context.Background(), "dev", args, nil, &stdout, &stderr); err == nil {
+			t.Fatalf("expected %v to reject disallowed binary_name, got nil", args)
+		}
+	}
+
+	legitYAML := "version: \"1\"\ntools:\n  golangci_lint:\n    binary_name: \"golangci-lint\"\n"
+	if err := os.WriteFile(cfgPath, []byte(legitYAML), 0o600); err != nil {
+		t.Fatalf("failed to write legit config: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := Run(context.Background(), "dev", []string{"check", "--no-cache", "--json"}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("expected legitimate config to succeed, got: %v", err)
+	}
+}

@@ -136,3 +136,42 @@ func TestRunUninstall_SkillsOnly(t *testing.T) {
 		t.Errorf("expected godoctor to remain in mcpServers")
 	}
 }
+
+func TestRunUninstall_WorkspaceScopeTargetsDotAgentsOnly(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+
+	// Create a repo-owned ./skills/godoctor/SKILL.md that MUST NOT be deleted by uninstall --workspace.
+	repoSkillDir := filepath.Join(tmpDir, "skills", "godoctor")
+	if err := os.MkdirAll(repoSkillDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	repoSkillFile := filepath.Join(repoSkillDir, "SKILL.md")
+	if err := os.WriteFile(repoSkillFile, []byte("source skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Install workspace scope (creates ./.agents/mcp_config.json and ./.agents/skills/godoctor).
+	var stdout, stderr bytes.Buffer
+	if err := executeInstall(context.Background(), []string{"--workspace", "--quiet"}, &stdout, &stderr); err != nil {
+		t.Fatalf("workspace install failed: %v", err)
+	}
+
+	agentsSkillDir := filepath.Join(tmpDir, ".agents", "skills", "godoctor")
+	if _, err := os.Stat(agentsSkillDir); err != nil {
+		t.Fatalf("expected %s to exist after workspace install: %v", agentsSkillDir, err)
+	}
+
+	// Uninstall workspace scope must remove ./.agents/skills/godoctor and preserve ./skills/godoctor.
+	stdout.Reset()
+	if err := executeUninstall(context.Background(), []string{"--workspace", "--quiet"}, &stdout, &stderr); err != nil {
+		t.Fatalf("workspace uninstall failed: %v", err)
+	}
+
+	if _, err := os.Stat(agentsSkillDir); !os.IsNotExist(err) {
+		t.Errorf("expected workspace skill %s to be deleted", agentsSkillDir)
+	}
+	if _, err := os.Stat(repoSkillFile); err != nil {
+		t.Errorf("repo source skill %s was deleted by uninstall --workspace: %v", repoSkillFile, err)
+	}
+}

@@ -579,6 +579,9 @@ func resolveCheckStatuses(
 						specs[i].PackagePath = toolCfg.Package
 					}
 					if toolCfg.Command != "" {
+						if !config.IsAllowedToolBinary(specs[i].ID, toolCfg.Command) {
+							return nil, fmt.Errorf("tool %q has disallowed binary_name/command: %q", specs[i].ID, toolCfg.Command)
+						}
 						specs[i].Binaries = []string{toolCfg.Command}
 					}
 				}

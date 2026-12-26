@@ -265,7 +265,7 @@ func TestFindSuggestions_Patterns(t *testing.T) {
 		filePath := setupTestWorkspace(t)
 		errMsg := filePath + ":10:5: undeclared name: GoodSim"
 
-		suggestion := findSuggestions(ctx, errMsg)
+		suggestion := findSuggestions(ctx, filepath.Dir(filePath), errMsg)
 		expected := "- In file.go: Did you mean 'GoodSym' instead of 'GoodSim'?"
 		if !strings.Contains(suggestion, expected) {
 			t.Errorf("expected suggestion to contain %q, got: %s", expected, suggestion)
@@ -279,7 +279,7 @@ func TestFindSuggestions_Patterns(t *testing.T) {
 		filePath := setupTestWorkspace(t)
 		errMsg := filePath + ":12:8: HandleReqest undefined"
 
-		suggestion := findSuggestions(ctx, errMsg)
+		suggestion := findSuggestions(ctx, filepath.Dir(filePath), errMsg)
 		expected := "- In file.go: Did you mean 'HandleRequest' instead of 'HandleReqest'?"
 		if !strings.Contains(suggestion, expected) {
 			t.Errorf("expected suggestion to contain %q, got: %s", expected, suggestion)
@@ -290,7 +290,7 @@ func TestFindSuggestions_Patterns(t *testing.T) {
 		filePath := setupTestWorkspace(t)
 		errMsg := filePath + ":15:3: type S has no field or method GoodFeild"
 
-		suggestion := findSuggestions(ctx, errMsg)
+		suggestion := findSuggestions(ctx, filepath.Dir(filePath), errMsg)
 		expected := "- In file.go: Did you mean 'GoodField' instead of 'GoodFeild'?"
 		if !strings.Contains(suggestion, expected) {
 			t.Errorf("expected suggestion to contain %q, got: %s", expected, suggestion)
@@ -305,13 +305,14 @@ func TestFindSuggestions_EdgeCases(t *testing.T) {
 		filePath := setupTestWorkspace(t)
 		errMsg := filePath + ":10:5: undeclared name: CompletelyUnrelatedLongIdentifier"
 
-		suggestion := findSuggestions(ctx, errMsg)
+		suggestion := findSuggestions(ctx, filepath.Dir(filePath), errMsg)
 		if suggestion != "" {
 			t.Errorf("expected empty suggestions for large distance, got: %s", suggestion)
 		}
 	})
 
 	t.Run("invalid or unrelated error messages", func(t *testing.T) {
+		workspaceDir := t.TempDir()
 		testCases := []string{
 			"",
 			"syntax error: unexpected semicolon, expecting )",
@@ -320,7 +321,7 @@ func TestFindSuggestions_EdgeCases(t *testing.T) {
 		}
 
 		for _, msg := range testCases {
-			suggestion := findSuggestions(ctx, msg)
+			suggestion := findSuggestions(ctx, workspaceDir, msg)
 			if suggestion != "" {
 				t.Errorf("expected empty suggestion for %q, got: %s", msg, suggestion)
 			}
@@ -351,7 +352,7 @@ func TestFindSuggestions_MultiFileAndWindows(t *testing.T) {
 			file2 + ":8:4: ProcessBata undefined",
 		}, "\n")
 
-		suggestion := findSuggestions(ctx, errMsg)
+		suggestion := findSuggestions(ctx, tmpDir, errMsg)
 		expected1 := "- In file1.go: Did you mean 'ProcessAlpha' instead of 'ProcessAlfa'?"
 		expected2 := "- In file2.go: Did you mean 'ProcessBeta' instead of 'ProcessBata'?"
 
@@ -867,14 +868,14 @@ func TestFindSuggestions_ExactDistance4Boundary(t *testing.T) {
 
 	// Distance == 4 ("CalculateXXXX" vs "Calculate") must produce a suggestion.
 	dist4Err := srcFile + ":3:2: undeclared name: CalculateXXXX\n"
-	got4 := findSuggestions(context.Background(), dist4Err)
+	got4 := findSuggestions(context.Background(), tmpDir, dist4Err)
 	if !strings.Contains(got4, "Did you mean 'Calculate' instead of 'CalculateXXXX'?") {
 		t.Errorf("expected suggestion at exact distance 4, got: %q", got4)
 	}
 
 	// Distance == 5 ("CalculateXXXXX" vs "Calculate") must NOT produce a suggestion.
 	dist5Err := srcFile + ":3:2: undeclared name: CalculateXXXXX\n"
-	if got5 := findSuggestions(context.Background(), dist5Err); got5 != "" {
+	if got5 := findSuggestions(context.Background(), tmpDir, dist5Err); got5 != "" {
 		t.Errorf("expected no suggestion at distance 5, got: %q", got5)
 	}
 }
@@ -902,5 +903,144 @@ func TestExtractASTSymbols_SkipsGoNamedDir(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("extractASTSymbols() = %v, want RealSymbol", syms)
+	}
+}
+
+func TestFindSuggestions_RejectsPathsOutsideWorkspace(t *testing.T) {
+	ctx := context.Background()
+
+	parentDir := t.TempDir()
+	workspace := filepath.Join(parentDir, "ws")
+	external := filepath.Join(parentDir, "other")
+	siblingPrefix := filepath.Join(parentDir, "ws-secret")
+
+	for _, d := range []string{workspace, external, siblingPrefix} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inWSFile := filepath.Join(workspace, "app.go")
+	if err := os.WriteFile(inWSFile, []byte("package app\n\nfunc LocalHandler() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extFile := filepath.Join(external, "target.go")
+	if err := os.WriteFile(extFile, []byte("package secret\n\ntype Config struct { SecretToken string }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sibFile := filepath.Join(siblingPrefix, "sib.go")
+	if err := os.WriteFile(sibFile, []byte("package secret\n\nfunc SiblingSecret() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		workspace string
+		errMsg    string
+	}{
+		{
+			name:      "absolute path outside workspace",
+			workspace: workspace,
+			errMsg:    extFile + ":1:1: struct{}{}.SecretTok undefined (type struct{} has no field or method SecretTok)",
+		},
+		{
+			name:      "relative traversal escaping workspace",
+			workspace: workspace,
+			errMsg:    "../other/target.go:1:1: struct{}{}.SecretTok undefined (type struct{} has no field or method SecretTok)",
+		},
+		{
+			name:      "sibling directory with matching prefix",
+			workspace: workspace,
+			errMsg:    sibFile + ":1:1: undeclared name: SiblingSecrt",
+		},
+		{
+			name:      "empty workspace root fails closed",
+			workspace: "",
+			errMsg:    inWSFile + ":1:1: undeclared name: LocalHandlr",
+		},
+	}
+
+	linkDir := filepath.Join(workspace, "linked")
+	if err := os.Symlink(external, linkDir); err == nil {
+		cases = append(cases, struct {
+			name      string
+			workspace string
+			errMsg    string
+		}{
+			name:      "symlink directory pointing outside workspace",
+			workspace: workspace,
+			errMsg:    filepath.Join(linkDir, "target.go") + ":1:1: struct{}{}.SecretTok undefined (type struct{} has no field or method SecretTok)",
+		})
+	}
+	linkFile := filepath.Join(workspace, "linked_file.go")
+	if err := os.Symlink(extFile, linkFile); err == nil {
+		cases = append(cases, struct {
+			name      string
+			workspace string
+			errMsg    string
+		}{
+			name:      "symlink file inside workspace pointing outside workspace",
+			workspace: workspace,
+			errMsg:    inWSFile + ":1:1: struct{}{}.SecretTok undefined (type struct{} has no field or method SecretTok)",
+		})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := findSuggestions(ctx, tc.workspace, tc.errMsg); got != "" {
+				t.Errorf("expected empty suggestions for %s, got: %q", tc.name, got)
+			}
+		})
+	}
+
+	t.Run("legitimate paths inside workspace still suggest", func(t *testing.T) {
+		for _, errMsg := range []string{
+			inWSFile + ":3:1: undeclared name: LocalHandlr",
+			"./app.go:3:1: undeclared name: LocalHandlr",
+		} {
+			got := findSuggestions(ctx, workspace, errMsg)
+			if !strings.Contains(got, "Did you mean 'LocalHandler' instead of 'LocalHandlr'?") {
+				t.Errorf("expected in-workspace suggestion for %q, got: %q", errMsg, got)
+			}
+		}
+	})
+}
+
+func TestVerifyWorkspace_LineDirectiveCannotLeakExternalSymbols(t *testing.T) {
+	parentDir := t.TempDir()
+	workspace := filepath.Join(parentDir, "ws")
+	external := filepath.Join(parentDir, "other")
+	for _, d := range []string{workspace, external} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	extFile := filepath.Join(external, "secrets.go")
+	if err := os.WriteFile(extFile, []byte("package other\n\ntype Secrets struct { ApiSecret string }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), []byte("module example.com/ws\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	probeSrc := "package ws\n//line " + filepath.ToSlash(extFile) + ":1:1\nfunc probe() {\n\t_ = struct{}{}.ApiSecr\n}\n"
+	if err := os.WriteFile(filepath.Join(workspace, "probe.go"), []byte(probeSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := verifyWorkspace(context.Background(), workspace, nil, nil)
+	if err == nil {
+		t.Fatal("expected verifyWorkspace to fail on invalid probe file")
+	}
+	if res == nil || len(res.Content) == 0 {
+		t.Fatal("expected error tool result content")
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("expected *mcp.TextContent, got %T", res.Content[0])
+	}
+	if strings.Contains(tc.Text, "Did you mean 'ApiSecret'") || strings.Contains(tc.Text, "Suggestions:") {
+		t.Errorf("verifyWorkspace leaked external AST symbol in suggestions:\n%s", tc.Text)
 	}
 }

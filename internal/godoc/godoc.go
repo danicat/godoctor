@@ -984,9 +984,11 @@ func suggestPackages(ctx context.Context, query string) []string {
 	// 3. Parent context (If query is a path, try listing sibling packages)
 	if parts := strings.Split(query, "/"); len(parts) > 1 {
 		parent := strings.Join(parts[:len(parts)-1], "/")
-		if cmd, err := safeshell.CommandContext(sugCtx, "go", "list", parent+"/..."); err == nil {
-			if out, err := cmd.Output(); err == nil {
-				add(out)
+		if validateImportPath(parent) == nil {
+			if cmd, err := safeshell.CommandContext(sugCtx, "go", "list", "--", parent+"/..."); err == nil {
+				if out, err := cmd.Output(); err == nil {
+					add(out)
+				}
 			}
 		}
 	}

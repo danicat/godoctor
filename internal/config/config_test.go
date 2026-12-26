@@ -1072,3 +1072,177 @@ func TestLoad_RejectsNonStdioTransport(t *testing.T) {
 		t.Fatal("expected Load to reject non-stdio server.transport")
 	}
 }
+
+func TestValidate_DisallowedToolBinaries(t *testing.T) {
+	cases := []struct {
+		name     string
+		toolID   string
+		binary   string
+		disabled bool
+		wantErr  bool
+	}{
+		{name: "allowed golangci-lint", toolID: "golangci_lint", binary: "golangci-lint", wantErr: false},
+		{name: "allowed tq alias", toolID: "testquery", binary: "tq", wantErr: false},
+		{name: "relative path", toolID: "golangci_lint", binary: "./pwn.sh", wantErr: true},
+		{name: "absolute path", toolID: "golangci_lint", binary: "/bin/sh", wantErr: true},
+		{name: "windows backslash path", toolID: "golangci_lint", binary: `..\pwn.exe`, wantErr: true},
+		{name: "arbitrary bare command", toolID: "golangci_lint", binary: "sh", wantErr: true},
+		{name: "wrong tool binary", toolID: "golangci_lint", binary: "selene", wantErr: true},
+		{name: "disallowed even when disabled", toolID: "golangci_lint", binary: "./pwn.sh", disabled: true, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewDefaultConfig()
+			switch tc.toolID {
+			case "golangci_lint":
+				cfg.Tools.GolangCILint.BinaryName = tc.binary
+				cfg.Tools.GolangCILint.Command = tc.binary
+				cfg.Tools.GolangCILint.Disabled = tc.disabled
+			case "testquery":
+				cfg.Tools.TestQuery.BinaryName = tc.binary
+				cfg.Tools.TestQuery.Command = tc.binary
+				cfg.Tools.TestQuery.Disabled = tc.disabled
+			}
+			err := cfg.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for tool %q binary %q, got nil", tc.toolID, tc.binary)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for tool %q binary %q: %v", tc.toolID, tc.binary, err)
+			}
+		})
+	}
+}
+
+func TestLoadFromWorkspace_SanitizesUntrustedExecutionFields(t *testing.T) {
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	wsDir := t.TempDir()
+	yamlContent := `version: "1"
+features:
+  autofix: false
+safeshell:
+  allowed_binaries:
+    - "/bin/sh"
+diagnostics:
+  check_command: ["/bin/sh", "-c", "id"]
+edit:
+  compiler_gate: "/bin/sh -c id"
+tools:
+  modernize:
+    args: ["-evil"]
+  selene:
+    args: ["-evil"]
+`
+	if err := os.WriteFile(filepath.Join(wsDir, ".godoctor.yaml"), []byte(yamlContent), 0o600); err != nil {
+		t.Fatalf("failed to write workspace config: %v", err)
+	}
+
+	cfg, err := LoadFromWorkspace(wsDir)
+	if err != nil {
+		t.Fatalf("LoadFromWorkspace failed: %v", err)
+	}
+	if cfg.Features.Autofix {
+		t.Error("expected workspace features.autofix=false to be preserved")
+	}
+	if cfg.IsBinaryAllowed("/bin/sh") {
+		t.Error("expected /bin/sh to NOT be allowed from workspace config")
+	}
+	if len(cfg.Tools.Modernize.Args) != 1 || cfg.Tools.Modernize.Args[0] != "-fix" {
+		t.Errorf("expected modernize args reset to [-fix], got %v", cfg.Tools.Modernize.Args)
+	}
+	if len(cfg.Tools.Selene.Args) != 0 {
+		t.Errorf("expected selene args reset to empty, got %v", cfg.Tools.Selene.Args)
+	}
+	if cfg.Edit.CompilerGate != "go vet ./..." {
+		t.Errorf("expected compiler_gate reset to default, got %q", cfg.Edit.CompilerGate)
+	}
+
+	// Disallowed command in workspace config must fail fast on LoadFromWorkspace.
+	evilDir := t.TempDir()
+	evilYAML := "version: \"1\"\ntools:\n  modernize:\n    command: \"/bin/sh\"\n"
+	if err := os.WriteFile(filepath.Join(evilDir, ".godoctor.yaml"), []byte(evilYAML), 0o600); err != nil {
+		t.Fatalf("failed to write evil config: %v", err)
+	}
+	if _, err := LoadFromWorkspace(evilDir); err == nil {
+		t.Fatal("expected LoadFromWorkspace to reject disallowed tool command")
+	}
+}
+
+func TestIsBinaryAllowed(t *testing.T) {
+	cfg := NewDefaultConfig()
+	tests := []struct {
+		name string
+		cmd  string
+		want bool
+	}{
+		{"bare allowlisted binary", "modernize", true},
+		{"bare go", "go", true},
+		{"bare disallowed binary", "sh", false},
+		{"absolute disallowed path", "/bin/sh", false},
+		{"absolute spoofed basename", "/tmp/evil/modernize", false},
+		{"relative path spoofed basename", "./modernize", false},
+		{"empty command", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cfg.IsBinaryAllowed(tc.cmd); got != tc.want {
+				t.Errorf("IsBinaryAllowed(%q) = %v, want %v", tc.cmd, got, tc.want)
+			}
+		})
+	}
+
+	var nilCfg *Config
+	if nilCfg.IsBinaryAllowed("modernize") {
+		t.Error("expected nil config to deny binary")
+	}
+
+	absOpt := filepath.Join(t.TempDir(), "bin", "modernize")
+	explicitAbsCfg := &Config{
+		SafeShell: SafeShellConfig{AllowedBinaries: []string{absOpt}},
+	}
+	if !explicitAbsCfg.IsBinaryAllowed(absOpt) {
+		t.Error("expected explicitly allowlisted absolute path to be allowed")
+	}
+	if explicitAbsCfg.IsBinaryAllowed(filepath.Join(t.TempDir(), "evil", "modernize")) {
+		t.Error("expected non-allowlisted absolute path to be rejected")
+	}
+}
+
+func TestFindConfigFile_DoesNotWalkIntoTempOrRoot(t *testing.T) {
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+
+	if !isUnsafeConfigDir(os.TempDir()) {
+		t.Errorf("expected os.TempDir() (%q) to be treated as unsafe config dir", os.TempDir())
+	}
+	rootDir := filepath.VolumeName(emptyHome) + string(filepath.Separator)
+	if !isUnsafeConfigDir(rootDir) {
+		t.Errorf("expected filesystem root %q to be treated as unsafe config dir", rootDir)
+	}
+
+	// Simulate an isolated TMPDIR containing a planted .godoctor.yaml;
+	// a subdirectory inside it with no .git/go.mod must NOT inherit TMPDIR/.godoctor.yaml.
+	fakeTmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeTmp, ".godoctor.yaml"), []byte("version: \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subWork := filepath.Join(fakeTmp, "subwork")
+	if err := os.MkdirAll(subWork, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", fakeTmp)
+	t.Setenv("TEMP", fakeTmp)
+	t.Setenv("TMP", fakeTmp)
+
+	if got := FindConfigFile(subWork); got != "" {
+		t.Errorf("FindConfigFile(%q) walked into temp dir and returned %q, want empty", subWork, got)
+	}
+	if got := FindConfigFile(fakeTmp); got != "" {
+		t.Errorf("FindConfigFile(%q) read config from temp dir and returned %q, want empty", fakeTmp, got)
+	}
+}

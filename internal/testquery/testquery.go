@@ -179,11 +179,10 @@ func resolveDBPath(absDir string, cfg *config.Config) (string, string, error) {
 func resolveTQCommand(cfg *config.Config, runner Runner) (string, error) {
 	if cfg != nil && cfg.Tools.TestQuery.Command != "" {
 		cmd := cfg.Tools.TestQuery.Command
-		if filepath.IsAbs(cmd) {
-			return cmd, nil
-		}
-		if _, err := runner.LookPath(cmd); err == nil {
-			return cmd, nil
+		if cfg.IsBinaryAllowed(cmd) {
+			if _, err := runner.LookPath(cmd); err == nil {
+				return cmd, nil
+			}
 		}
 	}
 	if _, err := runner.LookPath(cmdTestQuery); err == nil {
