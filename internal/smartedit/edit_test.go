@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -382,6 +383,9 @@ func TestExecuteEdits_LineRangeAndThreshold(t *testing.T) {
 }
 
 func TestExecuteEdits_NewFileNeverWorldWritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows os.Stat synthesizes 0666 without POSIX mode bits")
+	}
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module permtest\n\ngo 1.26.0\n"), 0o600); err != nil {
