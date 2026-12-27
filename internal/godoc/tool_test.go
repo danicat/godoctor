@@ -103,7 +103,7 @@ func getDocTestCases() []docTestCase {
 }
 
 func TestToolHandler(t *testing.T) {
-	t.Setenv("GOPROXY", "off")
+	godoc.BlockGoGetForTest(t)
 	ctx := context.Background()
 
 	for _, tc := range getDocTestCases() {

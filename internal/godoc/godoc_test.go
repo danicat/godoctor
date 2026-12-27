@@ -16,6 +16,7 @@ package godoc
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	godocpkg "go/doc"
 	"go/parser"
@@ -28,11 +29,7 @@ import (
 )
 
 func clearCacheForTest() {
-	globalCache.mu.Lock()
-	defer globalCache.mu.Unlock()
-	globalCache.docs = make(map[string]cacheEntry[*Doc])
-	globalCache.dirs = make(map[string]cacheEntry[string])
-	globalCache.subpkgs = make(map[string]cacheEntry[[]string])
+	ResetCacheForTest()
 }
 
 func TestDoc_RenderJSON_Nil(t *testing.T) {
@@ -182,7 +179,7 @@ func TestDoc_RenderMarkdown_Symbol(t *testing.T) {
 }
 
 func TestLoadWithFallback(t *testing.T) {
-	t.Setenv("GOPROXY", "off")
+	BlockGoGetForTest(t)
 	ctx := context.Background()
 
 	t.Run("stdlib fmt", func(t *testing.T) {
@@ -211,6 +208,7 @@ func TestLoadWithFallback(t *testing.T) {
 }
 
 func TestSymbolDocumentation_Lookups(t *testing.T) {
+	BlockGoGetForTest(t)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -340,6 +338,7 @@ func TestHandleEmptyFiles(t *testing.T) {
 }
 
 func TestSuggestPackages(t *testing.T) {
+	BlockGoGetForTest(t)
 	ctx := context.Background()
 	suggestions := suggestPackages(ctx, "fmtr")
 
@@ -507,6 +506,7 @@ type Config struct {
 }
 
 func TestListSubPackages_And_ResolvePackageDir(t *testing.T) {
+	BlockGoGetForTest(t)
 	ctx := context.Background()
 
 	t.Run("ListSubPackages on non-existent directory", func(t *testing.T) {
@@ -525,6 +525,10 @@ func TestListSubPackages_And_ResolvePackageDir(t *testing.T) {
 }
 
 func TestSetupTempModule(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	ResetCacheForTest()
+	t.Cleanup(ResetCacheForTest)
 	ctx := context.Background()
 	dir, err := setupTempModule(ctx)
 	if err != nil {
@@ -814,7 +818,7 @@ func TestIsExampleFile(t *testing.T) {
 }
 
 func TestResolvePackageDir_Security_TraversalAndFlagInjectionRejected(t *testing.T) {
-	t.Setenv("GOPROXY", "off")
+	BlockGoGetForTest(t)
 	ctx := context.Background()
 
 	badPaths := []struct {
@@ -851,5 +855,216 @@ func TestResolvePackageDir_Security_TraversalAndFlagInjectionRejected(t *testing
 				t.Errorf("LoadWithFallback(%q) err = %v, want substring %q", tc.pkgPath, err, tc.wantContain)
 			}
 		})
+	}
+}
+
+func withMockGoRunner(t *testing.T, fn goCmdRunner) {
+	t.Helper()
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	ResetCacheForTest()
+
+	orig := runGoCommand
+	runGoCommand = fn
+	t.Cleanup(func() {
+		runGoCommand = orig
+		ResetCacheForTest()
+	})
+}
+
+func writeSampleGoPackage(t *testing.T, pkgName, symbolName string) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := "// Package " + pkgName + " provides offline test docs.\npackage " + pkgName + "\n\n" +
+		"// " + symbolName + " is an exported test symbol.\nfunc " + symbolName + "() {}\n"
+	if err := os.WriteFile(filepath.Join(dir, pkgName+".go"), []byte(src), 0o600); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	return dir
+}
+
+func TestDownloadPackage_VanityRedirect_Offline(t *testing.T) {
+	t.Run("vanity redirect resolves package dir", func(t *testing.T) {
+		pkgDir := writeSampleGoPackage(t, "adk", "Run")
+		var calls []string
+		withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			cmdLine := strings.Join(args, " ")
+			calls = append(calls, cmdLine)
+			switch cmdLine {
+			case "get -- github.com/google/adk-go":
+				return []byte("go: parsing go.mod:\n\tmodule declares its path as: google.golang.org/adk\n"),
+					errors.New("exit status 1")
+			case "get -- google.golang.org/adk":
+				return nil, nil
+			case "list -f {{.Dir}} -- google.golang.org/adk":
+				return []byte(pkgDir + "\n"), nil
+			default:
+				return nil, errors.New("unexpected go call: " + cmdLine)
+			}
+		})
+
+		gotDir, gotPath, err := downloadPackage(context.Background(), t.TempDir(), "github.com/google/adk-go")
+		if err != nil {
+			t.Fatalf("downloadPackage() error = %v", err)
+		}
+		if gotDir != pkgDir || gotPath != "google.golang.org/adk" {
+			t.Errorf("downloadPackage() = (%q, %q), want (%q, %q)", gotDir, gotPath, pkgDir, "google.golang.org/adk")
+		}
+		if len(calls) != 3 {
+			t.Errorf("expected 3 go invocations, got %d: %v", len(calls), calls)
+		}
+	})
+
+	t.Run("vanity redirect falls back to module root", func(t *testing.T) {
+		modDir := t.TempDir()
+		withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "get -- github.com/google/adk-go":
+				return []byte("module declares its path as: google.golang.org/adk\n"), errors.New("exit status 1")
+			case "get -- google.golang.org/adk":
+				return nil, nil
+			case "list -f {{.Dir}} -- google.golang.org/adk":
+				return []byte("no Go files in root"), errors.New("exit status 1")
+			case "list -m -f {{.Dir}} -- google.golang.org/adk":
+				return []byte(modDir + "\n"), nil
+			default:
+				return nil, errors.New("unexpected go call")
+			}
+		})
+
+		gotDir, gotPath, err := downloadPackage(context.Background(), t.TempDir(), "github.com/google/adk-go")
+		if err != nil {
+			t.Fatalf("downloadPackage() error = %v", err)
+		}
+		if gotDir != modDir || gotPath != "google.golang.org/adk" {
+			t.Errorf("downloadPackage() = (%q, %q), want (%q, %q)", gotDir, gotPath, modDir, "google.golang.org/adk")
+		}
+	})
+
+	t.Run("malicious vanity redirect path is rejected", func(t *testing.T) {
+		badTargets := []string{"../outside", "-toolexec=/bin/sh"}
+		for _, target := range badTargets {
+			retried := false
+			withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if strings.Join(args, " ") == "get -- example.com/org/repo" {
+					return []byte("module declares its path as: " + target + "\n"), errors.New("exit status 1")
+				}
+				retried = true
+				return nil, errors.New("should not retry unsafe vanity path")
+			})
+
+			_, _, err := downloadPackage(context.Background(), t.TempDir(), "example.com/org/repo")
+			if err == nil || !strings.Contains(err.Error(), "secure validation failed for vanity path") {
+				t.Errorf("target %q: got err = %v, want secure validation error", target, err)
+			}
+			if retried {
+				t.Errorf("target %q: unexpectedly retried go get with unsafe vanity path", target)
+			}
+		}
+	})
+}
+
+func TestLoadWithFallback_VanityAndParentFallback_Offline(t *testing.T) {
+	t.Run("end-to-end vanity redirect sets ResolvedPath", func(t *testing.T) {
+		pkgDir := writeSampleGoPackage(t, "adk", "Start")
+		withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "list -f {{.Dir}} -- github.com/google/adk-go":
+				return []byte("not in module"), errors.New("exit status 1")
+			case "mod init temp_docs_fetcher":
+				return nil, nil
+			case "get -- github.com/google/adk-go":
+				return []byte("module declares its path as: google.golang.org/adk\n"), errors.New("exit status 1")
+			case "get -- google.golang.org/adk":
+				return nil, nil
+			case "list -f {{.Dir}} -- google.golang.org/adk":
+				return []byte(pkgDir + "\n"), nil
+			default:
+				return nil, errors.New("unexpected go call: " + strings.Join(args, " "))
+			}
+		})
+
+		d, err := LoadWithFallback(context.Background(), "github.com/google/adk-go", "Start")
+		if err != nil {
+			t.Fatalf("LoadWithFallback() error = %v", err)
+		}
+		if d.ImportPath != "google.golang.org/adk" || d.ResolvedPath != "github.com/google/adk-go" {
+			t.Errorf("got ImportPath=%q ResolvedPath=%q, want google.golang.org/adk / github.com/google/adk-go",
+				d.ImportPath, d.ResolvedPath)
+		}
+		if d.SymbolName != "Start" || d.Type != TypeFunction {
+			t.Errorf("got SymbolName=%q Type=%q, want Start / %q", d.SymbolName, d.Type, TypeFunction)
+		}
+	})
+
+	t.Run("walks up to parent package and sets ResolvedPath", func(t *testing.T) {
+		parentDir := writeSampleGoPackage(t, "mod", "Serve")
+		withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if strings.Join(args, " ") == "list -f {{.Dir}} -- example.com/org/mod" {
+				return []byte(parentDir + "\n"), nil
+			}
+			return []byte("offline miss"), errors.New("offline miss")
+		})
+
+		d, err := LoadWithFallback(context.Background(), "example.com/org/mod/sub/missing", "")
+		if err != nil {
+			t.Fatalf("LoadWithFallback() error = %v", err)
+		}
+		if d.ImportPath != "example.com/org/mod" || d.ResolvedPath != "example.com/org/mod/sub/missing" {
+			t.Errorf("got ImportPath=%q ResolvedPath=%q, want example.com/org/mod / example.com/org/mod/sub/missing",
+				d.ImportPath, d.ResolvedPath)
+		}
+		if !strings.Contains(d.RenderMarkdown(), "parent module") {
+			t.Errorf("expected parent module note in Markdown output:\n%s", d.RenderMarkdown())
+		}
+	})
+
+	t.Run("domain paths stop at minParts=3", func(t *testing.T) {
+		var queried []string
+		withMockGoRunner(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if len(args) >= 4 && args[0] == "list" {
+				queried = append(queried, args[len(args)-1])
+			}
+			return []byte("offline miss"), errors.New("offline miss")
+		})
+
+		_, err := LoadWithFallback(context.Background(), "example.com/org/missing", "")
+		if err == nil {
+			t.Fatal("expected error when no parent >= 3 segments exists, got nil")
+		}
+		for _, p := range queried {
+			if p == "example.com/org" || p == "example.com" {
+				t.Errorf("parent fallback walked above minParts=3 to %q", p)
+			}
+		}
+	})
+
+	t.Run("stdlib parent fallback offline", func(t *testing.T) {
+		BlockGoGetForTest(t)
+		d, err := LoadWithFallback(context.Background(), "fmt/nonexistent", "")
+		if err != nil {
+			t.Fatalf("LoadWithFallback(fmt/nonexistent) error = %v", err)
+		}
+		if d.ImportPath != "fmt" || d.ResolvedPath != "fmt/nonexistent" {
+			t.Errorf("got ImportPath=%q ResolvedPath=%q, want fmt / fmt/nonexistent", d.ImportPath, d.ResolvedPath)
+		}
+	})
+}
+
+func TestGlobalCache_IsolationAcrossTests(t *testing.T) {
+	ResetCacheForTest()
+	globalCache.setDoc("k", &Doc{Package: "sample"})
+	globalCache.setDir("sample", "/tmp/sample")
+	globalCache.setSubpkgs("/tmp/sample", []string{"sample/sub"})
+
+	ResetCacheForTest()
+	if _, ok := globalCache.getDoc("k"); ok {
+		t.Error("expected docs cache empty after ResetCacheForTest")
+	}
+	if _, ok := globalCache.getDir("sample"); ok {
+		t.Error("expected dirs cache empty after ResetCacheForTest")
+	}
+	if _, ok := globalCache.getSubpkgs("/tmp/sample"); ok {
+		t.Error("expected subpkgs cache empty after ResetCacheForTest")
 	}
 }

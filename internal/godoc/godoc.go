@@ -310,6 +310,21 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+type goCmdRunner func(ctx context.Context, dir string, args ...string) ([]byte, error)
+
+var runGoCommand goCmdRunner = defaultGoCmdRunner
+
+func defaultGoCmdRunner(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd, err := safeshell.CommandContext(ctx, "go", args...)
+	if err != nil {
+		return nil, err
+	}
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	return cmd.CombinedOutput()
+}
+
 func resolvePackageDir(ctx context.Context, pkgPath string) (string, error) {
 	if err := validateImportPath(pkgPath); err != nil {
 		return "", err
@@ -319,11 +334,7 @@ func resolvePackageDir(ctx context.Context, pkgPath string) (string, error) {
 	}
 
 	// Use 'go list' to find the directory of the package
-	cmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "--", pkgPath)
-	if err != nil {
-		return "", err
-	}
-	out, err := cmd.CombinedOutput()
+	out, err := runGoCommand(ctx, "", "list", "-f", "{{.Dir}}", "--", pkgPath)
 	if err != nil {
 		return "", fmt.Errorf("go list failed: %v", string(out))
 	}
@@ -1055,13 +1066,7 @@ func setupTempModule(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("failed to create temp dir: %w", err)
 	}
 
-	initCmd, err := safeshell.CommandContext(ctx, "go", "mod", "init", "temp_docs_fetcher")
-	if err != nil {
-		_ = os.RemoveAll(tempDir)
-		return "", fmt.Errorf("failed to validate secure init command: %w", err)
-	}
-	initCmd.Dir = tempDir
-	if out, err := initCmd.CombinedOutput(); err != nil {
+	if out, err := runGoCommand(ctx, tempDir, "mod", "init", "temp_docs_fetcher"); err != nil {
 		_ = os.RemoveAll(tempDir)
 		return "", fmt.Errorf("failed to init temp module: %v\nOutput: %s", err, out)
 	}
@@ -1074,12 +1079,7 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 	if err := validateImportPath(pkgPath); err != nil {
 		return "", "", fmt.Errorf("secure validation failed for download path: %w", err)
 	}
-	getCmd, err := safeshell.CommandContext(ctx, "go", "get", "--", pkgPath)
-	if err != nil {
-		return "", "", fmt.Errorf("secure validation failed for download path: %w", err)
-	}
-	getCmd.Dir = tempDir
-	out, err := getCmd.CombinedOutput()
+	out, err := runGoCommand(ctx, tempDir, "get", "--", pkgPath)
 
 	actualPath := pkgPath
 
@@ -1094,12 +1094,7 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 				}
 				actualPath = extractedPath
 				// Retry with correct path
-				retryCmd, retryErr := safeshell.CommandContext(ctx, "go", "get", "--", actualPath)
-				if retryErr != nil {
-					return "", "", fmt.Errorf("secure validation failed for vanity path: %w", retryErr)
-				}
-				retryCmd.Dir = tempDir
-				if retryOut, retryErr := retryCmd.CombinedOutput(); retryErr != nil {
+				if retryOut, retryErr := runGoCommand(ctx, tempDir, "get", "--", actualPath); retryErr != nil {
 					return "", "", fmt.Errorf("go get failed after vanity retry: %v\nOutput: %s", retryErr, retryOut)
 				}
 				// Success on retry
@@ -1112,23 +1107,13 @@ func downloadPackage(ctx context.Context, tempDir, pkgPath string) (string, stri
 	}
 
 	// Try to locate as a package first
-	listCmd, err := safeshell.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "--", actualPath)
-	if err != nil {
-		return "", "", fmt.Errorf("secure validation failed for list path: %w", err)
-	}
-	listCmd.Dir = tempDir
-	out, err = listCmd.CombinedOutput()
+	out, err = runGoCommand(ctx, tempDir, "list", "-f", "{{.Dir}}", "--", actualPath)
 	if err == nil {
 		return strings.TrimSpace(string(out)), actualPath, nil
 	}
 
 	// If failed, try to locate as a module (e.g. root of repo with no root package files)
-	modCmd, err := safeshell.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Dir}}", "--", actualPath)
-	if err != nil {
-		return "", "", fmt.Errorf("secure validation failed for locate path: %w", err)
-	}
-	modCmd.Dir = tempDir
-	out, err = modCmd.CombinedOutput()
+	out, err = runGoCommand(ctx, tempDir, "list", "-m", "-f", "{{.Dir}}", "--", actualPath)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to locate package or module: %v\nOutput: %s", err, out)
 	}
