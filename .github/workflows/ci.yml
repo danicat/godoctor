@@ -26,3 +26,67 @@ jobs:
       go-dir: '.'
       check-launcher: true
       kit-ref: v0.3.6
+
+  checks:
+    name: Security & Installer Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify install.sh syntax and --version guardrails
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          ./install.sh --help >/dev/null
+
+          # Missing or empty --version arguments must fail fast with a clear diagnostic.
+          for label_args in "missing" "empty"; do
+            if [ "$label_args" = "missing" ]; then
+              if err_out="$(./install.sh --version 2>&1)"; then
+                echo "Expected --version with no value to fail" >&2
+                exit 1
+              fi
+            else
+              if err_out="$(./install.sh --version "" 2>&1)"; then
+                echo "Expected --version \"\" to fail" >&2
+                exit 1
+              fi
+            fi
+            if [[ "$err_out" != *"--version requires a version value"* ]]; then
+              echo "Expected missing-value diagnostic for $label_args --version, got: $err_out" >&2
+              exit 1
+            fi
+          done
+
+          # Invalid SemVer, traversal, or shell-injection values must be rejected before download.
+          for bad_ver in "not-a-semver" "../evil" "v1.2" "1.2.3;id" "--build"; do
+            if err_out="$(./install.sh --version "$bad_ver" 2>&1)"; then
+              echo "Expected invalid --version '$bad_ver' to fail" >&2
+              exit 1
+            fi
+            if [[ "$err_out" != *"Invalid --version"* ]]; then
+              echo "Expected Invalid --version diagnostic for '$bad_ver', got: $err_out" >&2
+              exit 1
+            fi
+          done
+          echo "OK: install.sh syntax, --help, and --version guardrails verified."
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Run gosec
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
+          "${RUNNER_TEMP}/bin/gosec" --version
+          "${RUNNER_TEMP}/bin/gosec" ./...

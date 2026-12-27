@@ -103,14 +103,10 @@ cli:
   default_output: "text"
   color: true
 
-# Server Execution Settings
+# Server Execution Settings (stdio transport)
 server:
-  write_timeout: "5m"
-  allowed_origins:
-    - "http://localhost"
-    - "http://localhost:*"
-    - "http://127.0.0.1"
-    - "http://127.0.0.1:*"
+  name: "godoctor"
+  transport: "stdio"
 
 # External Tools & Version Management
 tools:
