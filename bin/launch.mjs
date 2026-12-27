@@ -21,10 +21,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const UNEXPANDED_VAR_RE = /^\$\{[A-Za-z0-9_]+\}$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const RENAME_RACE_CODES = new Set(['EEXIST', 'EACCES', 'EPERM', 'EBUSY']);
 const PRUNE_IGNORE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES']);
+const VALID_COMPANION_OS = new Set(['darwin', 'linux', 'windows']);
 
 function logErr(message) {
   process.stderr.write(`[launcher] ${message}\n`);
@@ -147,7 +151,52 @@ export function readPluginManifest(pluginRoot) {
   return { name, version, repository: repo };
 }
 
-export function readLaunchConfig(pluginRoot) {
+function validateCompanionOs(osList, companionName) {
+  if (osList === undefined) return null;
+  if (!Array.isArray(osList) || osList.length === 0) {
+    throw new Error(
+      `Invalid launch.config.json companion "${companionName}" "os": expected a non-empty array of OS names ("darwin", "linux", "windows").`,
+    );
+  }
+  const normalized = [];
+  for (const entry of osList) {
+    if (typeof entry !== 'string' || !VALID_COMPANION_OS.has(entry)) {
+      throw new Error(
+        `Invalid launch.config.json companion "${companionName}" "os" value "${String(entry)}": must be one of "darwin", "linux", "windows".`,
+      );
+    }
+    normalized.push(entry);
+  }
+  return [...new Set(normalized)];
+}
+
+export function resolveCompanionsForOs(rawCompanions, targetOs) {
+  if (!VALID_COMPANION_OS.has(targetOs)) {
+    throw new Error(`Invalid target OS "${String(targetOs)}": must be one of "darwin", "linux", "windows".`);
+  }
+  if (!Array.isArray(rawCompanions)) {
+    throw new Error('Invalid launch.config.json "companions": expected an array of binary names or companion objects.');
+  }
+  const matched = [];
+  for (const item of rawCompanions) {
+    if (typeof item === 'string') {
+      matched.push(assertSafeName(item, 'launch.config.json companion name'));
+      continue;
+    }
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const name = assertSafeName(item.name, 'launch.config.json companion name');
+      const osScope = validateCompanionOs(item.os, name);
+      if (osScope === null || osScope.includes(targetOs)) {
+        matched.push(name);
+      }
+      continue;
+    }
+    throw new Error('Invalid launch.config.json companion entry: expected a binary name string or {"name", ...} object.');
+  }
+  return [...new Set(matched)];
+}
+
+export function readLaunchConfig(pluginRoot, targetOs = resolvePlatformArch().osName) {
   const configPath = path.join(pluginRoot, 'bin', 'launch.config.json');
   let rawText;
   try {
@@ -175,20 +224,11 @@ export function readLaunchConfig(pluginRoot) {
     binaryName = assertSafeName(parsed.binaryName, 'launch.config.json "binaryName"');
   }
 
-  const companions = [];
-  if (parsed.companions !== undefined) {
-    if (!Array.isArray(parsed.companions)) {
-      throw new Error(`Invalid launch.config.json "companions": expected an array of binary names.`);
-    }
-    for (const item of parsed.companions) {
-      const rawName = typeof item === 'string'
-        ? item
-        : (item && typeof item === 'object' && !Array.isArray(item) ? item.name : undefined);
-      companions.push(assertSafeName(rawName, 'launch.config.json companion name'));
-    }
-  }
+  const companions = parsed.companions !== undefined
+    ? resolveCompanionsForOs(parsed.companions, targetOs)
+    : [];
 
-  return { binaryName, companions: [...new Set(companions)] };
+  return { binaryName, companions };
 }
 
 export function parseLauncherArgs(argv) {
@@ -368,27 +408,154 @@ function resolveTimeoutMs(env = process.env) {
   return parsed;
 }
 
-async function fetchOrThrow(url, { timeoutMs, hint }) {
-  let response;
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(String(hostname || '').toLowerCase());
+}
+
+export function validateReleaseUrl(
+  rawUrl,
+  label = 'release URL',
+  { allowQueryAndHash = true } = {},
+) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error(`Invalid ${label}: URL must be a non-empty string.`);
+  }
+  let parsed;
   try {
-    response = await fetch(url, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'mcp-app-kit-launcher/1.0',
-      },
-    });
-  } catch (err) {
-    const detail = err && err.name === 'TimeoutError'
-      ? `request timed out after ${timeoutMs}ms`
-      : (err && err.message) || String(err);
-    throw new Error(`Failed to fetch ${url}: ${detail}. ${hint}`);
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error(`Invalid ${label} "${rawUrl}": expected a valid https:// URL.`);
   }
 
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: HTTP ${response.status} ${response.statusText}. ${hint}`);
+  const redactedUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      `Invalid ${label} for "${redactedUrl}": embedded URL credentials are not allowed.`,
+    );
   }
-  return response;
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(
+      `Unsupported protocol "${parsed.protocol}" in ${label} "${rawUrl}": release downloads require https://.`,
+    );
+  }
+
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Insecure ${label} "${rawUrl}": release downloads require https:// (plain http:// is only allowed for local loopback hosts 127.0.0.1, localhost, or [::1]).`,
+    );
+  }
+
+  if (!allowQueryAndHash && (parsed.search || parsed.hash)) {
+    throw new Error(
+      `Invalid ${label} "${rawUrl}": release base URL must not include a query string or fragment.`,
+    );
+  }
+
+  return parsed;
+}
+
+function cancelResponseBody(response) {
+  try {
+    const cancelResult = response?.body?.cancel?.();
+    if (cancelResult && typeof cancelResult.catch === 'function') {
+      cancelResult.catch(() => {});
+    }
+  } catch {
+    // Ignore body cancellation errors on discarded redirect/error responses.
+  }
+}
+
+export async function fetchOrThrow(
+  url,
+  { timeoutMs = DEFAULT_TIMEOUT_MS, hint = '', fetchImpl = fetch, maxRedirects = DEFAULT_MAX_REDIRECTS } = {},
+) {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`Invalid timeoutMs "${String(timeoutMs)}": expected a positive finite number in milliseconds.`);
+  }
+  if (!Number.isInteger(maxRedirects) || maxRedirects < 0) {
+    throw new Error(`Invalid maxRedirects "${String(maxRedirects)}": expected a non-negative integer.`);
+  }
+
+  const hintSuffix = hint ? ` ${hint}` : '';
+  let currentUrl = validateReleaseUrl(url, 'release download URL');
+  const hopCap = maxRedirects;
+  const deadline = Date.now() + timeoutMs;
+
+  for (let hop = 0; ; hop += 1) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`Failed to fetch ${currentUrl}: request timed out after ${timeoutMs}ms.${hintSuffix}`);
+    }
+
+    let response;
+    try {
+      response = await fetchImpl(currentUrl.toString(), {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(remainingMs),
+        headers: {
+          'User-Agent': 'mcp-app-kit-launcher/1.0',
+        },
+      });
+    } catch (err) {
+      const detail = err && err.name === 'TimeoutError'
+        ? `request timed out after ${timeoutMs}ms`
+        : (err && err.message) || String(err);
+      throw new Error(`Failed to fetch ${currentUrl}: ${detail}.${hintSuffix}`);
+    }
+
+    if (REDIRECT_STATUSES.has(response.status)) {
+      cancelResponseBody(response);
+      const location = response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('location')
+        : null;
+      if (!location || !location.trim()) {
+        throw new Error(
+          `Failed to fetch ${currentUrl}: HTTP ${response.status} redirect is missing a Location header.${hintSuffix}`,
+        );
+      }
+
+      let nextUrl;
+      try {
+        nextUrl = new URL(location.trim(), currentUrl);
+      } catch {
+        throw new Error(
+          `Failed to fetch ${currentUrl}: HTTP ${response.status} redirect has invalid Location "${location}".${hintSuffix}`,
+        );
+      }
+
+      if (currentUrl.protocol === 'https:' && nextUrl.protocol !== 'https:') {
+        throw new Error(
+          `Refused insecure redirect downgrade from ${currentUrl} to ${nextUrl}: HTTPS release downloads cannot redirect to ${nextUrl.protocol}.${hintSuffix}`,
+        );
+      }
+
+      try {
+        nextUrl = validateReleaseUrl(nextUrl.toString(), 'redirect target URL');
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        throw new Error(`${msg}${hintSuffix}`);
+      }
+
+      if (hop >= hopCap) {
+        throw new Error(
+          `Failed to fetch ${url}: exceeded maximum redirect limit (${hopCap} hops).${hintSuffix}`,
+        );
+      }
+
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    if (!response.ok) {
+      cancelResponseBody(response);
+      throw new Error(
+        `Failed to fetch ${currentUrl}: HTTP ${response.status} ${response.statusText}.${hintSuffix}`,
+      );
+    }
+
+    return response;
+  }
 }
 
 async function downloadAndVerifyAsset({
@@ -530,12 +697,13 @@ export async function bootstrapBinaries({
   arch = process.arch,
 }) {
   const target = resolvePlatformArch(platform, arch);
+  const activeCompanions = resolveCompanionsForOs(companions ?? [], target.osName);
 
   // 1. Read-only local dev override: zero network calls, zero writes in pluginRoot.
   const localOverride = findLocalDevOverride({
     pluginRoot,
     binaryName,
-    companions,
+    companions: activeCompanions,
     ext: target.ext,
     platform,
   });
@@ -558,7 +726,7 @@ export async function bootstrapBinaries({
   const cacheDir = cacheInfo.cacheDir;
   fs.mkdirSync(cacheDir, { recursive: true });
 
-  const allBinaryNames = [binaryName, ...companions];
+  const allBinaryNames = [binaryName, ...activeCompanions];
   const assetEntries = allBinaryNames.map((name) => {
     const assetName = formatAssetName(name, manifest.version, target);
     return {
@@ -573,7 +741,9 @@ export async function bootstrapBinaries({
   if (missing.length > 0) {
     const overrideBase = sanitizeEnvPath(env.MCP_APP_KIT_RELEASE_BASE_URL);
     const baseUrl = overrideBase
-      ? overrideBase.replace(/\/+$/, '')
+      ? validateReleaseUrl(overrideBase, 'MCP_APP_KIT_RELEASE_BASE_URL', { allowQueryAndHash: false })
+        .toString()
+        .replace(/\/+$/, '')
       : `https://github.com/${manifest.repository.owner}/${manifest.repository.repo}/releases/download/v${manifest.version}`;
 
     const timeoutMs = resolveTimeoutMs(env);
@@ -644,7 +814,8 @@ export function buildForwardedArgs(parsedArgs, resolvedDataDir) {
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const pluginRoot = resolvePluginRoot(env, import.meta.url);
   const manifest = readPluginManifest(pluginRoot);
-  const launchConfig = readLaunchConfig(pluginRoot);
+  const target = resolvePlatformArch(process.platform, process.arch);
+  const launchConfig = readLaunchConfig(pluginRoot, target.osName);
   const parsedArgs = parseLauncherArgs(argv);
 
   const binaryName = launchConfig.binaryName || manifest.name;
