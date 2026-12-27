@@ -799,3 +799,94 @@ func TestHandler_Security_DisallowedCommandRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestExecute_LowDiskFailFastAndTempCleanup(t *testing.T) {
+	t.Run("low disk fails fast before spawning selene", func(t *testing.T) {
+		withStubDiskSpace(t, 256*bytesPerMiB, nil)
+		mock := &mockRunner{
+			lookPaths: map[string]string{toolName: "/usr/bin/selene"},
+		}
+		out, err := Execute(context.Background(), ExecuteRequest{
+			Params:      Params{Dir: t.TempDir(), Packages: "./..."},
+			Config:      config.NewDefaultConfig(),
+			Runner:      mock,
+			SkipMissing: true,
+		})
+		if err == nil {
+			t.Fatalf("expected fail-fast error on low disk, got nil (out=%q)", out)
+		}
+		if len(mock.calls) != 0 {
+			t.Fatalf("expected 0 selene calls on low disk, got %v", mock.calls)
+		}
+		if !strings.Contains(out, "insufficient free disk space") {
+			t.Errorf("expected low-disk message, got: %s", out)
+		}
+	})
+
+	t.Run("isolated temp cache directories are created and removed on exit", func(t *testing.T) {
+		withStubDiskSpace(t, 10*DefaultMinFreeDiskBytes, nil)
+		var capturedRoot, capturedOut, capturedCache, capturedTmp string
+		mock := &mockRunner{
+			lookPaths: map[string]string{toolName: "/usr/bin/selene"},
+			onRun: func(_ context.Context, _ string, extraEnv []string, _ string, args ...string) (string, error) {
+				capturedOut, _ = flagValue(args, flagOutput)
+				capturedCache = envValue(extraEnv, "GOCACHE")
+				capturedTmp = envValue(extraEnv, "TMPDIR")
+				capturedRoot = filepath.Dir(capturedOut)
+				for _, d := range []string{capturedOut, capturedCache, capturedTmp} {
+					if info, err := os.Stat(d); err != nil || !info.IsDir() {
+						t.Errorf("expected temp subdir %q to exist during execution (err=%v)", d, err)
+					}
+				}
+				return "", nil
+			},
+		}
+
+		out, err := Execute(context.Background(), ExecuteRequest{
+			Params:      Params{Dir: t.TempDir(), Packages: "./..."},
+			Config:      config.NewDefaultConfig(),
+			Runner:      mock,
+			SkipMissing: true,
+		})
+		if err != nil {
+			t.Fatalf("expected success, got error: %v (%s)", err, out)
+		}
+		if capturedRoot == "" {
+			t.Fatal("expected isolated temp root to be passed to runner")
+		}
+		if _, err := os.Stat(capturedRoot); !os.IsNotExist(err) {
+			t.Errorf("expected temp root %q to be cleaned up on exit, stat err=%v", capturedRoot, err)
+		}
+	})
+
+	t.Run("SkipMissing returns SKIPPED without error when binary is absent or disallowed", func(t *testing.T) {
+		withStubDiskSpace(t, 10*DefaultMinFreeDiskBytes, nil)
+		mockMissing := &mockRunner{lookPaths: map[string]string{toolName: ""}}
+		outMissing, errMissing := Execute(context.Background(), ExecuteRequest{
+			Params:      Params{Dir: t.TempDir()},
+			Config:      config.NewDefaultConfig(),
+			Runner:      mockMissing,
+			SkipMissing: true,
+		})
+		if errMissing != nil || !strings.Contains(outMissing, "SKIPPED") {
+			t.Fatalf("expected SKIPPED with nil error for missing binary, got err=%v out=%q", errMissing, outMissing)
+		}
+
+		cfg := config.NewDefaultConfig()
+		cfg.Tools.Selene.Command = "/bin/sh"
+		mockDisallowed := &mockRunner{lookPaths: map[string]string{"/bin/sh": "/bin/sh"}}
+		outDisallowed, errDisallowed := Execute(context.Background(), ExecuteRequest{
+			Params:      Params{Dir: t.TempDir()},
+			Config:      cfg,
+			Runner:      mockDisallowed,
+			SkipMissing: true,
+		})
+		if errDisallowed != nil || !strings.Contains(outDisallowed, "SKIPPED") {
+			t.Fatalf("expected SKIPPED with nil error for disallowed binary, got err=%v out=%q",
+				errDisallowed, outDisallowed)
+		}
+		if len(mockDisallowed.calls) != 0 {
+			t.Errorf("expected 0 calls for disallowed binary, got %v", mockDisallowed.calls)
+		}
+	})
+}

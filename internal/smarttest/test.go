@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,45 +34,12 @@ type Params struct {
 	Run      string `json:"run,omitempty" jsonschema:"Regex pattern to filter tests/benchmarks (maps to -run or -bench)"`
 }
 
-// Runner defines the interface for running CLI commands.
-type Runner interface {
-	Run(ctx context.Context, dir, name string, args ...string) error
-	RunWithOutput(ctx context.Context, dir, name string, args ...string) (string, error)
-	LookPath(file string) (string, error)
-}
-
-type stdRunner struct{}
-
-func (r *stdRunner) Run(ctx context.Context, dir, name string, args ...string) error {
-	cmd, err := safeshell.CommandContext(ctx, name, args...)
-	if err != nil {
-		return err
-	}
-	cmd.Dir = dir
-	return cmd.Run()
-}
-
-func (r *stdRunner) RunWithOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
-	cmd, err := safeshell.CommandContext(ctx, name, args...)
-	if err != nil {
-		return "", err
-	}
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
-
-func (r *stdRunner) LookPath(file string) (string, error) {
-	return exec.LookPath(file)
-}
-
 const (
 	allPackagesPattern = "./..."
 	levelFast          = "fast"
 	levelBasic         = "basic"
 	levelBenchmark     = "benchmark"
 	levelComplete      = "complete"
-	seleneTool         = "selene"
 	testqueryTool      = "testquery"
 	tqTool             = "tq"
 	flagPkg            = "--pkg"
@@ -83,7 +49,7 @@ const (
 )
 
 // CommandRunner is used for executing CLI commands during testing or runtime.
-var CommandRunner Runner = &stdRunner{}
+var CommandRunner selene.Runner = selene.CommandRunner
 
 // Handler executes the smart_test tool.
 func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.CallToolResult, any, error) {
@@ -122,7 +88,7 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 	case levelComplete:
 		execErr = runBasicLevel(ctx, workspaceDir, pkgs, args.Run, cfg, &sb)
 		if execErr == nil {
-			runMutationLevel(ctx, workspaceDir, pkgs, cfg, &sb)
+			execErr = runMutationLevel(ctx, workspaceDir, pkgs, cfg, &sb)
 		}
 	case levelBasic:
 		fallthrough
@@ -271,43 +237,21 @@ func runBenchmarkLevel(ctx context.Context, workspaceDir, pkgs, runFilter string
 	return nil
 }
 
-func runMutationLevel(ctx context.Context, workspaceDir, pkgs string, cfg *config.Config, sb *strings.Builder) {
+func runMutationLevel(ctx context.Context, workspaceDir, pkgs string, cfg *config.Config, sb *strings.Builder) error {
 	sb.WriteString("### 🧬 Selene AST Mutation Testing\n\n")
 
-	seleneCmd := cfg.Tools.Selene.Command
-	if seleneCmd == "" {
-		seleneCmd = seleneTool
-	}
-
-	if !cfg.IsBinaryAllowed(seleneCmd) {
-		fmt.Fprintf(sb, "⏩ SKIPPED (`%s` is not in allowed_binaries)\n\n", seleneCmd)
-		return
-	}
-
-	if _, err := CommandRunner.LookPath(seleneCmd); err != nil {
-		sb.WriteString("⏩ SKIPPED (`selene` binary not found in PATH)\n\n")
-		return
-	}
-
-	pkgList := parsePackages(pkgs)
-	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
-		fmt.Fprintf(sb, "❌ FAILED (%v)\n\n", err)
-		return
-	}
-	seleneArgs := selene.BuildArgs(workspaceDir, pkgList, cfg)
-
-	out, err := CommandRunner.RunWithOutput(ctx, workspaceDir, seleneCmd, seleneArgs...)
-	filtered := filterNoise(out)
-
-	switch {
-	case err != nil:
-		sb.WriteString("⚠️ **Surviving Mutants Detected**:\n\n")
-		sb.WriteString(formatOutput(filtered))
-	case filtered == "":
-		sb.WriteString("✅ **All Mutations Caught by Test Suite**\n\n")
-	default:
-		sb.WriteString(formatOutput(filtered))
-	}
+	out, err := selene.Execute(ctx, selene.ExecuteRequest{
+		Params: selene.Params{
+			Dir:      workspaceDir,
+			Packages: pkgs,
+		},
+		Config:      cfg,
+		Runner:      CommandRunner,
+		SkipMissing: true,
+	})
+	sb.WriteString(out)
+	sb.WriteString("\n\n")
+	return err
 }
 
 func parseTotalCoverage(ctx context.Context, workspaceDir, covFile string) string {
@@ -514,21 +458,6 @@ func formatBenchmarkTable(out string) string {
 	}
 	sb.WriteString("\n")
 	return sb.String()
-}
-
-func filterNoise(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	var filtered []string
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "go: downloading ") ||
-			strings.HasPrefix(trimmed, "exit status ") ||
-			trimmed == "exit status" {
-			continue
-		}
-		filtered = append(filtered, line)
-	}
-	return strings.TrimSpace(strings.Join(filtered, "\n"))
 }
 
 func formatOutput(out string) string {

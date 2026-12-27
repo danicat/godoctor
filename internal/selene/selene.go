@@ -62,17 +62,12 @@ type Params struct {
 	MaxSurvived int    `json:"max_survived,omitempty" jsonschema:"Max surviving entries to list (default: 50, max: 200)"`
 }
 
-// Runner defines the interface for running CLI commands.
+// Runner defines the interface for running CLI commands with explicit per-run environment isolation.
 type Runner interface {
 	Run(ctx context.Context, dir, name string, args ...string) error
 	RunWithOutput(ctx context.Context, dir, name string, args ...string) (string, error)
-	LookPath(file string) (string, error)
-}
-
-// EnvRunner is an optional extension of Runner that accepts extra environment variables
-// (used to isolate GOCACHE and TMPDIR per Selene run).
-type EnvRunner interface {
 	RunWithOutputEnv(ctx context.Context, dir string, extraEnv []string, name string, args ...string) (string, error)
+	LookPath(file string) (string, error)
 }
 
 type stdRunner struct{}
@@ -202,45 +197,73 @@ func BuildArgsWithOptions(workspaceDir string, pkgList []string, cfg *config.Con
 	return args
 }
 
-// Handler handles the selene tool execution.
-func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.CallToolResult, any, error) {
-	if strings.TrimSpace(args.Dir) == "" || !filepath.IsAbs(args.Dir) {
-		return errorResult("dir is required and must be an absolute path"), nil, nil
+// ExecuteRequest configures a hardened Selene mutation run shared between the
+// standalone selene tool and smart_test(level="complete").
+type ExecuteRequest struct {
+	Params
+	Config      *config.Config
+	Runner      Runner
+	SkipMissing bool
+}
+
+type preparedExecution struct {
+	absDir      string
+	cfg         *config.Config
+	runner      Runner
+	seleneCmd   string
+	pkgList     []string
+	timebox     time.Duration
+	testTimeout time.Duration
+}
+
+func prepareExecution(req ExecuteRequest) (preparedExecution, string, error) {
+	if strings.TrimSpace(req.Dir) == "" || !filepath.IsAbs(req.Dir) {
+		return preparedExecution{}, "", errors.New("dir is required and must be an absolute path")
 	}
-	if args.Workers < 0 {
-		return errorResult("workers must be >= 0"), nil, nil
+	if req.Workers < 0 {
+		return preparedExecution{}, "", errors.New("workers must be >= 0")
 	}
-	if args.MaxSurvived < 0 {
-		return errorResult("max_survived must be >= 0"), nil, nil
+	if req.MaxSurvived < 0 {
+		return preparedExecution{}, "", errors.New("max_survived must be >= 0")
 	}
 
-	absDir := filepath.Clean(args.Dir)
-	cfg, err := config.LoadFromWorkspace(absDir)
-	if err != nil || cfg == nil {
-		cfg = config.NewDefaultConfig()
+	absDir := filepath.Clean(req.Dir)
+	cfg := req.Config
+	if cfg == nil {
+		loaded, err := config.LoadFromWorkspace(absDir)
+		if err != nil || loaded == nil {
+			cfg = config.NewDefaultConfig()
+		} else {
+			cfg = loaded
+		}
 	}
 
-	timebox, err := resolveDuration(args.Timebox, cfg.Tools.Selene.Timeout, defaultTimebox, "timebox")
+	timebox, err := resolveDuration(req.Timebox, cfg.Tools.Selene.Timeout, defaultTimebox, "timebox")
 	if err != nil {
-		return errorResult(err.Error()), nil, nil
+		return preparedExecution{}, "", err
 	}
-	testTimeout, err := resolveDuration(args.TestTimeout, 0, defaultTestTimeout, "test_timeout")
+	testTimeout, err := resolveDuration(req.TestTimeout, 0, defaultTestTimeout, "test_timeout")
 	if err != nil {
-		return errorResult(err.Error()), nil, nil
+		return preparedExecution{}, "", err
 	}
 
-	pkgs := args.Packages
+	pkgs := req.Packages
 	if strings.TrimSpace(pkgs) == "" {
 		pkgs = defaultPackages
 	}
 	pkgList := parsePackages(pkgs)
 	if err := safeshell.ValidatePackagePatterns(pkgList); err != nil {
-		return errorResult(err.Error()), nil, nil
+		return preparedExecution{}, "", err
 	}
 	if cfg.IsSeleneTestQueryCompat() && !hasFlag(cfg.Tools.Selene.Args, flagDB, flagDoubleDB) {
 		if _, dbErr := cfg.GetSeleneDBPath(absDir); dbErr != nil {
-			return errorResult(fmt.Sprintf("invalid selene db_path: %v", dbErr)), nil, nil
+			return preparedExecution{}, "", fmt.Errorf("invalid selene db_path: %w", dbErr)
 		}
+	}
+
+	runner := req.Runner
+	if runner == nil {
+		runner = CommandRunner
 	}
 
 	seleneCmd := cfg.Tools.Selene.Command
@@ -248,25 +271,53 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 		seleneCmd = toolName
 	}
 	if !cfg.IsBinaryAllowed(seleneCmd) {
-		return errorResult(fmt.Sprintf("selene binary (%q) is not in allowed_binaries", seleneCmd)), nil, nil
+		if req.SkipMissing {
+			return preparedExecution{}, fmt.Sprintf("⏩ SKIPPED (`%s` is not in allowed_binaries)", seleneCmd), nil
+		}
+		return preparedExecution{}, "", fmt.Errorf("selene binary (%q) is not in allowed_binaries", seleneCmd)
 	}
-	if _, lookErr := CommandRunner.LookPath(seleneCmd); lookErr != nil {
-		msg := fmt.Sprintf(
+	if _, lookErr := runner.LookPath(seleneCmd); lookErr != nil {
+		if req.SkipMissing {
+			return preparedExecution{}, fmt.Sprintf("⏩ SKIPPED (`%s` binary not found in PATH)", seleneCmd), nil
+		}
+		return preparedExecution{}, "", fmt.Errorf(
 			"selene binary (%q) not found in PATH; configure tools.selene.command or install selene",
 			seleneCmd,
 		)
-		return errorResult(msg), nil, nil
+	}
+
+	return preparedExecution{
+		absDir:      absDir,
+		cfg:         cfg,
+		runner:      runner,
+		seleneCmd:   seleneCmd,
+		pkgList:     pkgList,
+		timebox:     timebox,
+		testTimeout: testTimeout,
+	}, "", nil
+}
+
+// Execute runs Selene with pre-flight free-disk checks, isolated per-run GOCACHE/TMPDIR/-output cleanup,
+// capped workers, bounded timeboxes, surviving file:line:mutator reporting, and high-timeout warnings.
+func Execute(ctx context.Context, req ExecuteRequest) (string, error) {
+	prep, skipMsg, err := prepareExecution(req)
+	if err != nil {
+		return err.Error(), err
+	}
+	if skipMsg != "" {
+		return skipMsg, nil
 	}
 
 	// Pre-flight free-disk check before allocating caches or spawning Selene.
-	if diskErr := checkFreeDiskSpace(os.TempDir(), absDir); diskErr != nil {
-		return errorResult(diskErr.Error()), nil, nil
+	if diskErr := checkFreeDiskSpace(os.TempDir(), prep.absDir); diskErr != nil {
+		return diskErr.Error(), diskErr
 	}
 
 	// Isolate temporary build and mutation caches in a per-run directory cleaned unconditionally on exit.
 	runTempDir, err := os.MkdirTemp("", "godoctor-selene-*")
 	if err != nil {
-		return errorResult(fmt.Sprintf("failed to create temporary workspace for selene: %v", err)), nil, nil
+		err = fmt.Errorf("failed to create temporary workspace for selene: %w", err)
+		return err.Error(), err
 	}
 	defer cleanupTempDir(runTempDir)
 
@@ -275,19 +326,20 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 	subTmpDir := filepath.Join(runTempDir, "tmp")
 	for _, d := range []string{mutOutDir, goCacheDir, subTmpDir} {
 		if mkErr := os.MkdirAll(d, 0o700); mkErr != nil {
-			return errorResult(fmt.Sprintf("failed to prepare selene temp directory %s: %v", d, mkErr)), nil, nil
+			mkErr = fmt.Errorf("failed to prepare selene temp directory %s: %w", d, mkErr)
+			return mkErr.Error(), mkErr
 		}
 	}
 
-	seleneArgs := BuildArgsWithOptions(absDir, pkgList, cfg, RunOptions{
-		Workers:     args.Workers,
-		Timebox:     timebox,
-		TestTimeout: testTimeout,
+	seleneArgs := BuildArgsWithOptions(prep.absDir, prep.pkgList, prep.cfg, RunOptions{
+		Workers:     req.Workers,
+		Timebox:     prep.timebox,
+		TestTimeout: prep.testTimeout,
 		OutputDir:   mutOutDir,
 		Verbose:     true,
 	})
 
-	runCtx, cancel := context.WithTimeout(ctx, timebox+deadlineGracePeriod)
+	runCtx, cancel := context.WithTimeout(ctx, prep.timebox+deadlineGracePeriod)
 	defer cancel()
 
 	extraEnv := []string{
@@ -297,25 +349,26 @@ func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.Cal
 		"TMP=" + subTmpDir,
 	}
 
-	var out string
-	var runErr error
-	if envRunner, ok := CommandRunner.(EnvRunner); ok {
-		out, runErr = envRunner.RunWithOutputEnv(runCtx, absDir, extraEnv, seleneCmd, seleneArgs...)
-	} else {
-		out, runErr = CommandRunner.RunWithOutput(runCtx, absDir, seleneCmd, seleneArgs...)
-	}
+	out, runErr := prep.runner.RunWithOutputEnv(runCtx, prep.absDir, extraEnv, prep.seleneCmd, seleneArgs...)
 
 	hitDeadline := errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	filtered := filterNoise(out)
 	report := ParseReport(filtered)
+	formatted := FormatReport(report, filtered, runErr, hitDeadline, req.MaxSurvived)
 
-	formatted := FormatReport(report, filtered, runErr, hitDeadline, args.MaxSurvived)
+	if runErr == nil && hitDeadline {
+		runErr = context.DeadlineExceeded
+	}
+	return formatted, runErr
+}
 
-	isErr := runErr != nil || hitDeadline
+// Handler handles the selene tool execution.
+func Handler(ctx context.Context, _ *mcp.CallToolRequest, args Params) (*mcp.CallToolResult, any, error) {
+	out, err := Execute(ctx, ExecuteRequest{Params: args})
 	return &mcp.CallToolResult{
-		IsError: isErr,
+		IsError: err != nil,
 		Content: []mcp.Content{
-			&mcp.TextContent{Text: formatted},
+			&mcp.TextContent{Text: out},
 		},
 	}, nil, nil
 }
@@ -387,13 +440,4 @@ func filterNoise(s string) string {
 		filtered = append(filtered, line)
 	}
 	return strings.TrimSpace(strings.Join(filtered, "\n"))
-}
-
-func errorResult(msg string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		IsError: true,
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: msg},
-		},
-	}
 }

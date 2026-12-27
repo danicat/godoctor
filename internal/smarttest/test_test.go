@@ -3,11 +3,13 @@ package smarttest
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/danicat/godoctor/internal/config"
+	"github.com/danicat/godoctor/internal/selene"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,6 +18,7 @@ type mockRunner struct {
 	errors    map[string]error
 	lookPaths map[string]string
 	calls     []string
+	onRun     func(ctx context.Context, dir string, extraEnv []string, name string, args ...string) (string, error)
 }
 
 func (m *mockRunner) Run(_ context.Context, _, name string, args ...string) error {
@@ -29,9 +32,24 @@ func (m *mockRunner) Run(_ context.Context, _, name string, args ...string) erro
 	return nil
 }
 
-func (m *mockRunner) RunWithOutput(_ context.Context, _, name string, args ...string) (string, error) {
+func (m *mockRunner) RunWithOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return m.RunWithOutputEnv(ctx, dir, nil, name, args...)
+}
+
+func (m *mockRunner) RunWithOutputEnv(
+	ctx context.Context,
+	dir string,
+	extraEnv []string,
+	name string,
+	args ...string,
+) (string, error) {
 	cmd := name + " " + strings.Join(args, " ")
 	m.calls = append(m.calls, cmd)
+	if m.onRun != nil {
+		if out, err := m.onRun(ctx, dir, extraEnv, name, args...); out != "" || err != nil {
+			return out, err
+		}
+	}
 	output := ""
 	for k, v := range m.outputs {
 		if strings.Contains(cmd, k) {
@@ -45,6 +63,15 @@ func (m *mockRunner) RunWithOutput(_ context.Context, _, name string, args ...st
 		}
 	}
 	return output, err
+}
+
+func withStubSeleneDiskSpace(t *testing.T, availBytes uint64, err error) {
+	t.Helper()
+	oldFn := selene.FreeDiskBytesFunc
+	selene.FreeDiskBytesFunc = func(_ string) (uint64, error) {
+		return availBytes, err
+	}
+	t.Cleanup(func() { selene.FreeDiskBytesFunc = oldFn })
 }
 
 func (m *mockRunner) LookPath(file string) (string, error) {
@@ -347,6 +374,7 @@ func TestSmartTest_BenchmarkLevel_Failure(t *testing.T) {
 }
 
 func TestSmartTest_CompleteLevel_Pass(t *testing.T) {
+	withStubSeleneDiskSpace(t, 10*selene.DefaultMinFreeDiskBytes, nil)
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
 
@@ -371,19 +399,20 @@ func TestSmartTest_CompleteLevel_Pass(t *testing.T) {
 		t.Fatalf("unexpected handler error: %v", err)
 	}
 	if res.IsError {
-		t.Fatalf("expected success result")
+		t.Fatalf("expected success result, got: %s", res.Content[0].(*mcp.TextContent).Text)
 	}
 
 	text := res.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, "🧬 Selene AST Mutation Testing") {
 		t.Errorf("expected Selene section, got:\n%s", text)
 	}
-	if !strings.Contains(text, "✅ **All Mutations Caught by Test Suite**") {
+	if !strings.Contains(text, "✅ All mutations were caught by tests.") {
 		t.Errorf("expected all mutations caught, got:\n%s", text)
 	}
 }
 
 func TestSmartTest_CompleteLevel_MutantsSurvive(t *testing.T) {
+	withStubSeleneDiskSpace(t, 10*selene.DefaultMinFreeDiskBytes, nil)
 	oldRunner := CommandRunner
 	defer func() { CommandRunner = oldRunner }()
 
@@ -391,7 +420,7 @@ func TestSmartTest_CompleteLevel_MutantsSurvive(t *testing.T) {
 		outputs: map[string]string{
 			"go test -v -coverprofile": "PASS\nok  \tpkg\t0.010s\tcoverage: 90.0% of statements",
 			"go tool cover -func":      "total:\t(statements)\t90.0%",
-			"selene":                   "Mutant survived at calc.go:12",
+			"selene":                   "Mutant survived: calc.go:12: replaced + with -",
 		},
 		errors: map[string]error{
 			"selene": fmt.Errorf("exit status 1"),
@@ -410,13 +439,151 @@ func TestSmartTest_CompleteLevel_MutantsSurvive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected handler error: %v", err)
 	}
+	if !res.IsError {
+		t.Fatalf("expected IsError=true when mutants survive")
+	}
 
 	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "⚠️ **Surviving Mutants Detected**:") {
-		t.Errorf("expected surviving mutants warning, got:\n%s", text)
+	if !strings.Contains(text, "🧬 Mutation testing results:") {
+		t.Errorf("expected unified selene mutation results header, got:\n%s", text)
 	}
-	if !strings.Contains(text, "Mutant survived at calc.go:12") {
-		t.Errorf("expected mutant output, got:\n%s", text)
+	if !strings.Contains(text, "calc.go:12: replaced + with -") {
+		t.Errorf("expected surviving mutant file:line detail, got:\n%s", text)
+	}
+}
+
+func TestSmartTest_CompleteLevel_LowDiskFailsFast(t *testing.T) {
+	withStubSeleneDiskSpace(t, 512*1024*1024, nil)
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	mock := &mockRunner{
+		outputs: map[string]string{
+			"go test -v -coverprofile": "PASS\nok  \tpkg\t0.010s\tcoverage: 90.0% of statements",
+			"go tool cover -func":      "total:\t(statements)\t90.0%",
+		},
+		lookPaths: map[string]string{
+			"selene": "/usr/local/bin/selene",
+		},
+	}
+	CommandRunner = mock
+
+	res, _, err := Handler(context.Background(), nil, Params{
+		Dir:   t.TempDir(),
+		Level: "complete",
+	})
+	if err != nil {
+		t.Fatalf("unexpected handler error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected IsError=true when disk space is below 2 GiB")
+	}
+	for _, call := range mock.calls {
+		if strings.HasPrefix(call, "selene ") {
+			t.Fatalf("expected selene not to execute on low disk, saw call: %s", call)
+		}
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"insufficient free disk space", "512 MiB", "2048 MiB", "go clean -cache"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("low-disk output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestSmartTest_CompleteLevel_IsolatedTempCacheCleanedUpAndHighTimeoutWarning(t *testing.T) {
+	withStubSeleneDiskSpace(t, 10*selene.DefaultMinFreeDiskBytes, nil)
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	var seleneTempRoot, mutOutDir, goCacheDir, tmpDir string
+	var seleneArgs []string
+	seleneOutput := strings.Join([]string{
+		"internal/pkg/math.go:ConditionalsBoundary_1:10-internal/pkg/math.go:42:5: survived",
+		"Total mutations: 10",
+		"Killed: 5",
+		"Timeouts: 4",
+		"Survived: 1",
+		"Uncovered: 0",
+		"Mutation Score: 90.00%",
+	}, "\n")
+
+	mock := &mockRunner{
+		outputs: map[string]string{
+			"go test -v -coverprofile": "PASS\nok  \tpkg\t0.010s\tcoverage: 90.0% of statements",
+			"go tool cover -func":      "total:\t(statements)\t90.0%",
+			"selene":                   seleneOutput,
+		},
+		errors: map[string]error{
+			"selene": fmt.Errorf("exit status 1"),
+		},
+		lookPaths: map[string]string{
+			"selene": "/usr/local/bin/selene",
+		},
+		onRun: func(_ context.Context, _ string, extraEnv []string, name string, args ...string) (string, error) {
+			if name != "selene" {
+				return "", nil
+			}
+			seleneArgs = append([]string(nil), args...)
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-output" {
+					mutOutDir = args[i+1]
+				}
+			}
+			for _, kv := range extraEnv {
+				switch {
+				case strings.HasPrefix(kv, "GOCACHE="):
+					goCacheDir = strings.TrimPrefix(kv, "GOCACHE=")
+				case strings.HasPrefix(kv, "TMPDIR="):
+					tmpDir = strings.TrimPrefix(kv, "TMPDIR=")
+				}
+			}
+			seleneTempRoot = filepath.Dir(mutOutDir)
+			for _, d := range []string{mutOutDir, goCacheDir, tmpDir} {
+				if info, statErr := os.Stat(d); statErr != nil || !info.IsDir() {
+					t.Errorf("expected temp dir %q to exist during selene run (err=%v)", d, statErr)
+				}
+			}
+			return "", nil
+		},
+	}
+	CommandRunner = mock
+
+	res, _, err := Handler(context.Background(), nil, Params{
+		Dir:   t.TempDir(),
+		Level: "complete",
+	})
+	if err != nil {
+		t.Fatalf("unexpected handler error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected IsError=true when selene exits non-zero")
+	}
+	if seleneTempRoot == "" || mutOutDir == "" || goCacheDir == "" || tmpDir == "" {
+		t.Fatalf("expected isolated temp dirs to be passed to selene (out=%q cache=%q tmp=%q)",
+			mutOutDir, goCacheDir, tmpDir)
+	}
+	if _, statErr := os.Stat(seleneTempRoot); !os.IsNotExist(statErr) {
+		t.Errorf("expected isolated temp root %q to be deleted after smart_test returns, stat err=%v",
+			seleneTempRoot, statErr)
+	}
+
+	joinedArgs := strings.Join(seleneArgs, " ")
+	for _, wantFlag := range []string{"-workers", "-timebox", "-timeout", "-output", "-v"} {
+		if !strings.Contains(joinedArgs, wantFlag) {
+			t.Errorf("expected %q flag in smart_test selene args, got: %v", wantFlag, seleneArgs)
+		}
+	}
+
+	text := res.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{
+		"internal/pkg/math.go:42:ConditionalsBoundary",
+		"⚠️ Reliability warning:",
+		"Non-timeout Kill Rate: 50.00% (5/10)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("complete output missing %q:\n%s", want, text)
+		}
 	}
 }
 
@@ -668,7 +835,9 @@ func TestRunMutationLevel_Security_DisallowedCommandAndFlagPackages(t *testing.T
 	cfg := config.NewDefaultConfig()
 	cfg.Tools.Selene.Command = "/bin/sh"
 	var sb strings.Builder
-	runMutationLevel(context.Background(), t.TempDir(), "./...", cfg, &sb)
+	if err := runMutationLevel(context.Background(), t.TempDir(), "./...", cfg, &sb); err != nil {
+		t.Fatalf("expected nil error on skipped disallowed command, got %v", err)
+	}
 	if len(mock.calls) != 0 {
 		t.Fatalf("expected 0 calls for disallowed selene command, got %v", mock.calls)
 	}
@@ -678,7 +847,9 @@ func TestRunMutationLevel_Security_DisallowedCommandAndFlagPackages(t *testing.T
 
 	cfg2 := config.NewDefaultConfig()
 	sb.Reset()
-	runMutationLevel(context.Background(), t.TempDir(), "-toolexec=/bin/sh", cfg2, &sb)
+	if err := runMutationLevel(context.Background(), t.TempDir(), "-toolexec=/bin/sh", cfg2, &sb); err == nil {
+		t.Fatalf("expected error for flag-like packages")
+	}
 	if len(mock.calls) != 0 {
 		t.Fatalf("expected 0 calls for flag-like packages, got %v", mock.calls)
 	}
@@ -755,15 +926,6 @@ func TestFormatTestSummary(t *testing.T) {
 	emptySummary := formatTestSummary("unrelated text only")
 	if emptySummary != "" {
 		t.Errorf("expected empty string summary, got %q", emptySummary)
-	}
-}
-
-func TestFilterNoise(t *testing.T) {
-	input := "go: downloading github.com/foo/bar v1.0\nnormal line\nexit status 1\nanother line\nassert failed: expected exit status 0, got 2"
-	expected := "normal line\nanother line\nassert failed: expected exit status 0, got 2"
-	got := filterNoise(input)
-	if got != expected {
-		t.Errorf("expected %q, got %q", expected, got)
 	}
 }
 
