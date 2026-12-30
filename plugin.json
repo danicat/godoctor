@@ -4,5 +4,10 @@
   "version": "0.35.6",
   "description": "Go engineering MCP server for guarded edits, build pipelines, tests, coverage, benchmarks, Selene mutation testing, and TestQuery SQL analytics.",
   "repository": "https://github.com/danicat/godoctor",
-  "logo": "assets/logo.svg"
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Build, lint, and test this Go project and summarize any failures",
+    "Find weak or missing test assertions in my Go packages",
+    "Show which Go tests are failing or slow and where coverage is lowest"
+  ]
 }
