@@ -20,12 +20,12 @@ permissions:
 
 jobs:
   ci:
-    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@a441266ae75fc141489abeb4ca0c4a0fc5c6057e # v0.3.6
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@85b79dbd1dfc758edf40e21316dad58e195911f0 # v0.6.0
     with:
       go-version: '1.26'
       go-dir: '.'
       check-launcher: true
-      kit-ref: v0.3.6
+      kit-ref: v0.6.0
 
   checks:
     name: Security & Installer Checks

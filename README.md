@@ -1,4 +1,10 @@
-# `godoctor`
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/wordmark-light.svg" />
+    <img src="assets/wordmark-light.svg" alt="GoDoctor" width="320" />
+  </picture>
+</p>
 
 `godoctor` gives coding agents and Go engineers safe code edits, build checks, test queries, and mutation tests. You can run it as a Model Context Protocol (MCP) server, call its tools from your shell, or install the bundled `@godoctor` agent skill.
 

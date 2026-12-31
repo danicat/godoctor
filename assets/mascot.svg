@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <filter id="gd-mascot-sticker-halo" x="-12%" y="-12%" width="124%" height="124%">
+      <feMorphology in="SourceAlpha" operator="dilate" radius="12" result="expanded"/>
+      <feFlood flood-color="#FFFBF5" result="haloColor"/>
+      <feComposite in="haloColor" in2="expanded" operator="in" result="whiteRim"/>
+      <feMerge>
+        <feMergeNode in="whiteRim"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#gd-mascot-sticker-halo)">
+    <!-- Tail (curved behind body) -->
+    <path d="M138 386 C96 382 74 344 86 306 C95 278 124 274 134 294 C140 306 130 322 118 326" fill="#FFFBF5" stroke="#4A355E" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M138 386 C96 382 74 344 86 306 C95 278 124 274 134 294" fill="none" stroke="#FFFBF5" stroke-width="2" stroke-linecap="round"/>
+
+    <!-- Feet / Paws -->
+    <ellipse cx="182" cy="430" rx="34" ry="20" fill="#FFFBF5" stroke="#4A355E" stroke-width="12" stroke-linejoin="round"/>
+    <ellipse cx="286" cy="430" rx="34" ry="20" fill="#FFFBF5" stroke="#4A355E" stroke-width="12" stroke-linejoin="round"/>
+
+    <!-- Cat Body & Doctor Lab Coat -->
+    <path d="M148 272 C136 308 134 388 152 422 C164 434 202 436 234 436 C266 436 304 434 316 422 C334 388 332 308 320 272 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="12" stroke-linejoin="round"/>
+    <!-- Pastel Periwinkle Scrubs V-neck underneath -->
+    <path d="M198 274 L234 328 L270 274 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="10" stroke-linejoin="round"/>
+    <!-- Coat lapel & center seam -->
+    <path d="M198 274 L184 312 L212 318 L234 328 L256 318 L284 312 L270 274" fill="#FFFBF5" stroke="#4A355E" stroke-width="10" stroke-linejoin="round"/>
+    <line x1="234" y1="328" x2="234" y2="432" stroke="#4A355E" stroke-width="9" stroke-linecap="round"/>
+    <!-- Coat buttons -->
+    <circle cx="218" cy="364" r="6" fill="#FDBA74" stroke="#4A355E" stroke-width="5"/>
+    <circle cx="218" cy="396" r="6" fill="#FDBA74" stroke="#4A355E" stroke-width="5"/>
+    <!-- Pocket with Pistachio medical cross badge -->
+    <path d="M254 360 H300 V394 C300 404 292 412 282 412 H272 C262 412 254 404 254 394 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M273 372 H281 V380 H289 V388 H281 V396 H273 V388 H265 V380 H273 Z" fill="#86EFAC" stroke="#4A355E" stroke-width="4.5" stroke-linejoin="round"/>
+
+    <!-- Stethoscope around neck -->
+    <path d="M178 274 C172 312 192 342 234 342 C276 342 296 312 290 274" fill="none" stroke="#C7D2FE" stroke-width="16" stroke-linecap="round"/>
+    <path d="M178 274 C172 312 192 342 234 342 C276 342 296 312 290 274" fill="none" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <!-- Stethoscope chestpiece -->
+    <path d="M188 330 C176 348 176 368 186 382" fill="none" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="188" cy="388" r="15" fill="#FDBA74" stroke="#4A355E" stroke-width="8"/>
+    <circle cx="188" cy="388" r="6" fill="#FEF08A"/>
+
+    <!-- Left Arm (waving / holding up) -->
+    <path d="M150 292 C122 308 112 342 128 362 C142 378 164 366 172 344" fill="#FFFBF5" stroke="#4A355E" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Cat Head (Cat-Verse Cream =^.^= style) -->
+    <path d="M142 152 L126 78 L194 114 C216 108 252 108 274 114 L342 78 L326 152 C346 172 356 196 356 220 C356 266 306 294 234 294 C162 294 112 266 112 220 C112 196 122 172 142 152 Z" fill="#FFFBF5" stroke="#4A355E" stroke-width="12" stroke-linejoin="round"/>
+    <!-- Strawberry Inner Ears -->
+    <path d="M154 138 L146 102 L182 120 Z" fill="#FDA4AF"/>
+    <path d="M314 138 L322 102 L286 120 Z" fill="#FDA4AF"/>
+
+    <!-- Doctor Head Mirror Band & Reflector -->
+    <path d="M138 158 C178 142 290 142 330 158" fill="none" stroke="#C7D2FE" stroke-width="18" stroke-linecap="round"/>
+    <path d="M138 158 C178 142 290 142 330 158" fill="none" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="234" cy="146" r="28" fill="#FEF08A" stroke="#4A355E" stroke-width="9"/>
+    <circle cx="234" cy="146" r="10" fill="#FFFBF5" stroke="#4A355E" stroke-width="6"/>
+
+    <!-- Happy =^.^= Eyes, Blush, Nose, Smile -->
+    <path d="M168 214 L186 194 L204 214" stroke="#4A355E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M264 214 L282 194 L300 214" stroke="#4A355E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Cheek blush -->
+    <ellipse cx="158" cy="234" rx="14" ry="8" fill="#FDA4AF"/>
+    <ellipse cx="310" cy="234" rx="14" ry="8" fill="#FDA4AF"/>
+    <!-- Nose & Mouth -->
+    <circle cx="234" cy="228" r="8" fill="#FDA4AF"/>
+    <path d="M218 242 Q226 252 234 242 Q242 252 250 242" stroke="#4A355E" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Whiskers -->
+    <line x1="82" y1="210" x2="122" y2="216" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <line x1="80" y1="236" x2="120" y2="236" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <line x1="346" y1="216" x2="386" y2="210" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+    <line x1="348" y1="236" x2="388" y2="236" stroke="#4A355E" stroke-width="8" stroke-linecap="round"/>
+
+    <!-- Right Arm holding GoDoctor's Pastel Medical Bag -->
+    <path d="M318 294 C346 306 364 328 366 346" fill="none" stroke="#4A355E" stroke-width="26" stroke-linecap="round"/>
+    <path d="M318 294 C346 306 364 328 366 346" fill="none" stroke="#FFFBF5" stroke-width="14" stroke-linecap="round"/>
+
+    <!-- GoDoctor Pastel Medical Bag (matching assets/logo.svg prop) -->
+    <g transform="translate(298, 306) scale(1.18)">
+      <!-- Bag handle -->
+      <path d="M46 36 V26 C46 21 50 18 55 18 H73 C78 18 82 21 82 26 V36" fill="none" stroke="#4A355E" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Main medical bag body -->
+      <rect x="20" y="36" width="88" height="70" rx="16" fill="#FFFBF5" stroke="#4A355E" stroke-width="7.5" stroke-linejoin="round"/>
+      <!-- Top flap accent -->
+      <path d="M22 52 H106" stroke="#4A355E" stroke-width="6" stroke-linecap="round"/>
+      <path d="M20 48 C20 41 26 36 34 36 H94 C102 36 108 41 108 48 V52 H20 Z" fill="#C7D2FE" stroke="#4A355E" stroke-width="6.5" stroke-linejoin="round"/>
+      <!-- Apricot latch -->
+      <rect x="56" y="45" width="16" height="12" rx="4" fill="#FDBA74" stroke="#4A355E" stroke-width="5.2" stroke-linejoin="round"/>
+      <!-- Pistachio medical cross -->
+      <path d="M58 66 H70 V75 H79 V87 H70 V96 H58 V87 H49 V75 H58 Z" fill="#86EFAC" stroke="#4A355E" stroke-width="5.5" stroke-linejoin="round"/>
+      <!-- Sunny status dot -->
+      <circle cx="92" cy="88" r="5" fill="#FEF08A" stroke="#4A355E" stroke-width="4.2"/>
+    </g>
+    <!-- Paw gripping the bag handle -->
+    <circle cx="373" cy="336" r="17" fill="#FFFBF5" stroke="#4A355E" stroke-width="10"/>
+  </g>
+</svg>
